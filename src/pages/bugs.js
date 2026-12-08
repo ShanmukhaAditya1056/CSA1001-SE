@@ -3,6 +3,7 @@ import { store } from '../store.js';
 import { teamCollab } from '../collab.js';
 import { severityChip, priorityChip, statusChip, formatDate, showToast, showModal, closeModal, showConfirm, avatar, escapeHtml } from '../ui.js';
 import { BUG_STATUSES, BUG_TRANSITIONS } from '../rules.js';
+import { compressScreenshot, isSafeImageDataUrl } from '../utils/imageCompress.js';
 
 let currentFilterSev = 'ALL';
 let currentFilterStatus = 'ALL';
@@ -238,7 +239,7 @@ export function renderBugs(container) {
                   ` : ''}
 
                   <!-- Attached Screenshot Thumbnail Preview -->
-                  ${bug.screenshot ? `
+                  ${isSafeImageDataUrl(bug.screenshot) ? `
                     <div class="mb-3">
                       <div class="text-[11px] font-jetbrains text-text-muted uppercase mb-1.5 flex items-center gap-1">
                         <span class="material-symbols-outlined text-[15px]">image</span>
@@ -389,6 +390,7 @@ export function renderBugs(container) {
   container.querySelectorAll('.view-screenshot-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const src = btn.dataset.img;
+      if (!isSafeImageDataUrl(src)) return;
       showModal(`
         <div class="text-center">
           <img src="${src}" alt="Screenshot evidence" class="max-h-[75vh] mx-auto rounded-xl shadow-2xl border border-border-strong object-contain" />
@@ -422,7 +424,7 @@ export function openDefectModal(projectId, existingBug = null, onSaved = null) {
     ? `${navigator.userAgent.includes('Chrome') ? 'Chrome' : navigator.userAgent.includes('Firefox') ? 'Firefox' : navigator.userAgent.includes('Safari') ? 'Safari' : 'Browser'} on ${navigator.userAgent.includes('Windows') ? 'Windows' : navigator.userAgent.includes('Mac') ? 'macOS' : 'Linux'}`
     : 'Chrome on Windows';
 
-  let currentScreenshot = existingBug?.screenshot || null;
+  let currentScreenshot = isSafeImageDataUrl(existingBug?.screenshot) ? existingBug.screenshot : null;
 
   showModal(`
     <form id="new-bug-modal-form" class="space-y-4 max-h-[75vh] overflow-y-auto pr-1">
@@ -567,6 +569,16 @@ export function openDefectModal(projectId, existingBug = null, onSaved = null) {
     fileInput.value = '';
   };
 
+  // Shrinks the image so it fits in the shared bug record.
+  const attachScreenshot = async (file, message) => {
+    try {
+      setScreenshot(await compressScreenshot(file));
+      if (message) showToast(message, 'info');
+    } catch (err) {
+      showToast(err.message || 'Could not attach this image.', 'error');
+    }
+  };
+
   dropzone?.addEventListener('click', (e) => {
     if (e.target.closest('#remove-screenshot-btn')) return;
     fileInput?.click();
@@ -575,9 +587,7 @@ export function openDefectModal(projectId, existingBug = null, onSaved = null) {
   fileInput?.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (evt) => setScreenshot(evt.target.result);
-    reader.readAsDataURL(file);
+    attachScreenshot(file);
   });
 
   // Drag and drop image
@@ -592,11 +602,7 @@ export function openDefectModal(projectId, existingBug = null, onSaved = null) {
     e.preventDefault();
     dropzone.classList.remove('border-status-defect', 'bg-status-defect/10');
     const file = e.dataTransfer.files?.[0];
-    if (file && file.type.startsWith('image/')) {
-      const reader = new FileReader();
-      reader.onload = (evt) => setScreenshot(evt.target.result);
-      reader.readAsDataURL(file);
-    }
+    if (file && file.type.startsWith('image/')) attachScreenshot(file);
   });
 
   // Ctrl+V paste image handler
@@ -606,13 +612,7 @@ export function openDefectModal(projectId, existingBug = null, onSaved = null) {
     if (!items) return;
     for (let i = 0; i < items.length; i++) {
       if (items[i].type.indexOf('image') !== -1) {
-        const file = items[i].getAsFile();
-        const reader = new FileReader();
-        reader.onload = (evt) => {
-          setScreenshot(evt.target.result);
-          showToast('Screenshot pasted from clipboard!', 'info');
-        };
-        reader.readAsDataURL(file);
+        attachScreenshot(items[i].getAsFile(), 'Screenshot pasted from clipboard!');
         break;
       }
     }

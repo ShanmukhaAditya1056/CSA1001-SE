@@ -4,8 +4,6 @@ import { teamCollab } from '../collab.js';
 import { statusChip, priorityChip, severityChip, formatDate, showToast, showModal, closeModal, escapeHtml } from '../ui.js';
 import { BUG_RESOLVED_STATES } from '../rules.js';
 import { calculateTraceCoverage } from '../utils/zeroState.js';
-import { jsPDF } from 'jspdf';
-import html2canvas from 'html2canvas';
 import { checkReleaseSignoffStatus, generateSemanticChangelog, openDualSignoffModal, openChangelogModal } from '../releaseChangelog.js';
 
 export function renderReleases(container) {
@@ -501,6 +499,8 @@ async function exportMatrixPDF({ project, traceability, releases, traceCoverage,
   showToast('Generating Formal Compliance Audit PDF...', 'info');
 
   try {
+    const [{ jsPDF }, { default: html2canvas }] = await Promise.all([import('jspdf'), import('html2canvas')]);
+
     // Construct clean, print-optimized DOM element
     const printContainer = document.createElement('div');
     printContainer.style.position = 'fixed';

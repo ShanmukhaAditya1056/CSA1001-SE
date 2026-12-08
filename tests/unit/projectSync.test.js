@@ -1,6 +1,6 @@
 // DevTrack unit tests: project data is shared between teammates' accounts
 import assert from 'node:assert';
-import { createProjectSync, wireJson, hashString } from '../../src/projectSync.js';
+import { createProjectSync, wireJson, hashString, mergeRecords } from '../../src/projectSync.js';
 
 function makeStorage() {
   const data = {};
@@ -18,8 +18,10 @@ const tick = (ms = 40) => new Promise(r => setTimeout(r, ms));
 function makeCloud() {
   const projects = {};
   const records = {}; // projectId -> Map(docId -> doc)
-  const watchers = {}; // projectId -> Set(fn)
-  const notify = (pid) => (watchers[pid] || new Set()).forEach(fn => setTimeout(() => fn([...(records[pid] || new Map()).values()]), 0));
+  const watchers = {}; // projectId -> Set({ uid, fn })
+  const paused = new Set();
+  const snapshot = (pid) => [...(records[pid] || new Map()).values()].map(d => ({ ...d }));
+  const notify = (pid) => (watchers[pid] || new Set()).forEach(w => { if (!paused.has(w.uid)) setTimeout(() => w.fn(snapshot(pid)), 0); });
   const canAccess = (pid, uid) => {
     const p = projects[pid];
     return Boolean(p && (p.createdBy === uid || (p.memberIds || []).includes(uid)));
@@ -27,6 +29,9 @@ function makeCloud() {
   return {
     projects,
     records,
+    // While paused, an account's listener hears nothing (its view goes stale).
+    pause(uid) { paused.add(uid); },
+    resume(uid) { paused.delete(uid); Object.keys(watchers).forEach(notify); },
     transportFor(uid) {
       return {
         async publishProject(pid, { fields, members, removedUids = [] }) {
@@ -42,15 +47,18 @@ function makeCloud() {
         async commitRecords(pid, { upserts = [], deletes = [] }) {
           if (!canAccess(pid, uid)) throw Object.assign(new Error('denied'), { code: 'permission-denied' });
           const m = (records[pid] ||= new Map());
-          upserts.forEach(u => m.set(u.docId, { id: u.docId, kind: u.kind, data: u.data }));
+          // Same as the rules: a create may use any rev, an update must be stored rev + 1; all or nothing.
+          if (upserts.some(u => m.has(u.docId) && u.rev !== (m.get(u.docId).rev || 0) + 1)) throw Object.assign(new Error('stale'), { code: 'permission-denied' });
+          upserts.forEach(u => m.set(u.docId, { id: u.docId, kind: u.kind, data: u.data, rev: u.rev }));
           deletes.forEach(d => m.delete(d));
           notify(pid);
         },
         watchRecords(pid, onDocs, onError) {
           if (!canAccess(pid, uid)) { setTimeout(() => onError({ code: 'permission-denied' }), 0); return () => {}; }
-          (watchers[pid] ||= new Set()).add(onDocs);
-          setTimeout(() => onDocs([...(records[pid] || new Map()).values()]), 0);
-          return () => watchers[pid].delete(onDocs);
+          const w = { uid, fn: onDocs };
+          (watchers[pid] ||= new Set()).add(w);
+          setTimeout(() => onDocs(snapshot(pid)), 0);
+          return () => watchers[pid].delete(w);
         }
       };
     }
@@ -98,7 +106,8 @@ export async function runProjectSyncTests() {
   assert.ok(B.getProjects().some(p => p.id === project.id), 'B sees the project');
   assert.strictEqual(B.getUserRole(project.id), 'Developer', 'B has the invited role');
   const bChanges = [];
-  const syncB = createProjectSync({ store: B, transport: cloud.transportFor('uid-b'), userId: 'uid-b', storage: makeStorage(), debounceMs: 5, onRemoteChange: pid => bChanges.push(pid), log: quiet });
+  const bConflicts = [];
+  const syncB = createProjectSync({ store: B, transport: cloud.transportFor('uid-b'), userId: 'uid-b', storage: makeStorage(), debounceMs: 5, onRemoteChange: pid => bChanges.push(pid), onConflict: c => bConflicts.push(c), log: quiet });
   syncB.setRemoteProjects([project.id]);
   await tick();
   assert.strictEqual(B.getTask(taskA.id)?.title, 'Build login', "A's task reaches B");
@@ -144,6 +153,81 @@ export async function runProjectSyncTests() {
   assert.ok(![...cloud.records[project.id].keys()].some(k => k.includes(reqB.id)), 'and is not uploaded again');
   console.log('✓ Records deleted while offline are removed, not re-uploaded');
 
+  // 5b. Simultaneous edits to different fields are both kept
+  const shared5 = A.createTask(project.id, { title: 'Payment page' }).data;
+  await tick();
+  assert.ok(B.getTask(shared5.id), 'B has the task');
+  cloud.pause('uid-b');                       // B has not heard of A's edit yet
+  assert.ok(!A.updateTask(shared5.id, { title: 'Payment page v2' }).error);
+  await tick();
+  assert.ok(!B.updateTask(shared5.id, { status: 'To Do' }).error);
+  await tick();                               // B's upload is refused: it is based on an old version
+  assert.strictEqual(JSON.parse(cloud.records[project.id].get(`tasks__${shared5.id}`).data).status, 'Backlog', "B's outdated upload did not overwrite A's edit");
+  cloud.resume('uid-b');
+  await tick(80);
+  for (const s of [A, B]) {
+    assert.strictEqual(s.getTask(shared5.id).title, 'Payment page v2', "A's title survives");
+    assert.strictEqual(s.getTask(shared5.id).status, 'To Do', "B's status survives");
+  }
+  assert.ok(bConflicts.every(c => c.fields.length === 0), 'Different fields: nothing was overridden');
+  console.log('\u2713 Two people editing different fields at once: both changes are kept');
+
+  // 5c. Simultaneous edits to the same field: the teammate's value wins and it is reported
+  bConflicts.length = 0;
+  cloud.pause('uid-b');
+  assert.ok(!A.updateTask(shared5.id, { title: 'Checkout' }).error);
+  await tick();
+  assert.ok(!B.updateTask(shared5.id, { title: 'Billing' }).error);
+  await tick();
+  cloud.resume('uid-b');
+  await tick(80);
+  assert.strictEqual(A.getTask(shared5.id).title, B.getTask(shared5.id).title, 'Both accounts end up with the same title');
+  assert.strictEqual(B.getTask(shared5.id).title, 'Checkout', 'The version already in the cloud wins');
+  assert.deepStrictEqual(bConflicts.map(c => c.fields), [['title']], 'The overridden field is reported');
+  console.log('\u2713 Same field edited at once: one value wins everywhere and the other person is told');
+
+  // 5d. The merge itself
+  const m1 = mergeRecords({ a: 1, b: 1, updatedAt: '1' }, { a: 2, b: 1, updatedAt: '3' }, { a: 1, b: 5, updatedAt: '2' });
+  assert.deepStrictEqual(m1, { merged: { a: 2, b: 5, updatedAt: '3' }, conflicts: [] });
+  const m2 = mergeRecords({ tags: ['x'] }, { tags: ['x', 'y'] }, { tags: ['z'] });
+  assert.deepStrictEqual(m2, { merged: { tags: ['z'] }, conflicts: ['tags'] });
+  const m3 = mergeRecords({ a: 1, gone: true }, { a: 1 }, { a: 2, gone: true });
+  assert.deepStrictEqual(m3.merged, { a: 2 }, 'A field removed locally stays removed');
+  console.log('\u2713 Field-by-field merge keeps each side\'s changes');
+
+  // 6a. Team working preferences set by the owner apply to teammates
+  assert.ok(!A.updateProject(project.id, { preferences: { wipEnforcement: 'strict', sprintDurationWeeks: 3 } }).error);
+  await tick();
+  assert.deepStrictEqual(cloud.projects[project.id].preferences, { wipEnforcement: 'strict', sprintDurationWeeks: 3 });
+  B.syncRemoteProject({ id: project.id, ...cloud.projects[project.id] });
+  assert.strictEqual(B.getProject(project.id).preferences.wipEnforcement, 'strict', 'B adopts the owner preferences');
+  console.log("✓ The owner's team working preferences reach teammates");
+
+  // 6b. Project activity (audit log) is shared; trimming the local log never deletes teammates' history
+  const t2 = A.createTask(project.id, { title: 'Temp' }).data;
+  await tick();
+  assert.ok(!A.deleteTask(t2.id).error);
+  await tick();
+  const shared = B.getAuditLogs().find(l => l.type === 'TASK_DELETED' && l.title.includes('Temp'));
+  assert.ok(shared, "A's deletion shows in B's activity log");
+  assert.strictEqual(shared.projectId, project.id);
+  const auditDocs = () => [...cloud.records[project.id].keys()].filter(k => k.startsWith('auditLogs__')).length;
+  const before6b = auditDocs();
+  A._load().auditLogs = A._load().auditLogs.slice(0, 1);
+  A._save();
+  await tick();
+  assert.strictEqual(auditDocs(), before6b, 'Trimming the local log deletes nothing in the cloud');
+  A.setFirebaseUser({ uid: 'uid-a', email: 'a@team.io', displayName: 'Ana Owner' });
+  await tick();
+  assert.ok(!B.getAuditLogs().some(l => l.type === 'FIREBASE_AUTH_LOGIN' && l.projectId), 'Sign-in entries stay personal');
+  console.log('✓ Project activity is shared; sign-ins stay personal; trimming never deletes history');
+
+  // 6c. A new project is published on demand before inviting to it
+  const fresh = A.createProject({ name: 'Brand New', key: 'BRN' }).data;
+  await syncA3.ensurePublished(fresh.id);
+  assert.strictEqual(cloud.projects[fresh.id]?.createdBy, 'uid-a', 'Published immediately for the invitation');
+  console.log('✓ A brand-new project is published before an invitation is sent');
+
   // 6. Removing a member revokes their access
   const memB = A.getMembers(project.id).find(m => m.userId === 'uid-b');
   A._load().members = A._load().members.filter(m => m.id !== memB.id);
@@ -186,5 +270,5 @@ export async function runProjectSyncTests() {
   console.log('✓ Oversized screenshots are kept local so other changes still sync');
 
   syncA3.stop(); syncB.stop(); syncC.stop();
-  console.log('✓ All 10 Shared Project Data tests PASSED!\n');
+  console.log('✓ All 16 Shared Project Data tests PASSED!\n');
 }

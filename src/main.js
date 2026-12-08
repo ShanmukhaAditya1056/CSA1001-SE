@@ -21,7 +21,7 @@ import { renderSeTools } from './pages/seTools.js';
 import { toggleTheme, themeToggleState } from './theme.js';
 import { openMemberProfile } from './pages/memberProfile.js';
 import { teamCollab } from './collab.js';
-import { startInvitationSync, stopInvitationSync, respondToInvitation, describeDirectoryError, useRealtimeInvites, useRealtimeProjects, startProjectSync } from './directory.js';
+import { startInvitationSync, stopInvitationSync, respondToInvitation, describeDirectoryError, useRealtimeInvites, useRealtimeProjects, startProjectSync, getTeamLiveTransport } from './directory.js';
 
 
 const app = document.getElementById('app');
@@ -531,12 +531,21 @@ let realtimeListenersKey = null;
 let projectSync = null;
 let remoteRefreshTimer = null;
 
+// You and a teammate edited the same item at the same time. Changes to
+// different fields were both kept; say so only when something was overridden.
+function notifyEditConflict({ title, fields }) {
+  if (!fields.length) return;
+  const name = title ? `"${title}"` : 'An item';
+  const what = fields.includes('*') ? 'their version was kept' : `their ${fields.join(', ')} was kept`;
+  showToast(`${name} was edited by a teammate at the same time; ${what}.`, 'warning');
+}
+
 // A teammate changed the open project: re-render, but never while the user is
 // in a dialog or typing (that would throw away their input). Retry shortly.
 function refreshAfterRemoteChange(projectId) {
   if (projectId !== store.getActiveProjectId()) return;
   clearTimeout(remoteRefreshTimer);
-  const modal = document.getElementById('app-modal');
+  const modal = document.getElementById('modal-container');
   const modalOpen = modal && !modal.classList.contains('hidden');
   const typing = document.activeElement?.matches?.('input, textarea, select, [contenteditable="true"]');
   if (modalOpen || typing) {
@@ -580,7 +589,11 @@ export function mountRealtimeListeners(user) {
 
   // Mount useRealtimeProjects listener:
   // query on projects so newly joined project appears in dropdown immediately without reload
-  projectSync = startProjectSync(user, { onRemoteChange: refreshAfterRemoteChange });
+  projectSync = startProjectSync(user, { onRemoteChange: refreshAfterRemoteChange, onConflict: notifyEditConflict });
+  // Presence and team activity across accounts (falls back to this browser only).
+  getTeamLiveTransport().then(transport => {
+    if (transport && realtimeListenersKey === key) teamCollab.attachRemote(transport);
+  });
   realtimeProjectsUnsub = useRealtimeProjects(user, (projects) => {
     // proj-001 was the default id in every browser; that cloud document is not trustworthy.
     const shared = projects.filter(p => p.id !== 'proj-001');
@@ -608,6 +621,7 @@ export function unmountRealtimeListeners() {
     projectSync.stop();
     projectSync = null;
   }
+  teamCollab.detachRemote();
   clearTimeout(remoteRefreshTimer);
 }
 
@@ -1077,6 +1091,8 @@ window.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     openQuickSearchModal();
+  } else if (e.key === 'Escape' && !document.getElementById('modal-container')?.classList.contains('hidden')) {
+    closeModal();
   }
 });
 

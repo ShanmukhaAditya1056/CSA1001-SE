@@ -21,7 +21,9 @@ export function renderSettings(container) {
 
   // Derived types from entities; avoid duplicating system logs
   const DERIVED_TYPES = ['REQUIREMENT_CREATED', 'REQUIREMENT_UPDATED', 'TEST_RUN_RECORDED', 'BUG_FILED', 'RELEASE_CREATED'];
-  const systemLogs = (store.getAuditLogs ? store.getAuditLogs() : []).filter(s => !DERIVED_TYPES.includes(s.type));
+  // This project's entries (shared with the team) plus personal/legacy ones without a project.
+  const systemLogs = (store.getAuditLogs ? store.getAuditLogs() : [])
+    .filter(s => !DERIVED_TYPES.includes(s.type) && (!s.projectId || s.projectId === project.id));
 
   // Synthesize complete audit trail
   const rawEvents = [];

@@ -169,6 +169,7 @@ export function recordReleaseSignoff(releaseId, roleType, { signerName, notes })
 
   // Add tamper-evident audit log
   store.addAuditLog({
+    projectId: release.projectId,
     type: 'RELEASE_DIGITAL_SIGNOFF',
     title: `Digital Sign-off: ${roleType === 'engineering' ? 'Engineering Lead' : 'QA Lead'} on ${release.name}`,
     details: `Signed by ${signerName.trim()}: "${notes?.trim() || 'Verified'}". Fully Certified: ${isBothSigned ? 'YES' : 'NO'}`,

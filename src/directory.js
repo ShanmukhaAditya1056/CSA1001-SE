@@ -87,6 +87,7 @@ async function redeliverPendingInvitation(projectId, email, check) {
   try {
     const backend = await getBackend();
     if (!backend.remote || !backend.ensureInvitation) return check;
+    await ensureProjectPublished(projectId);
     const created = await backend.ensureInvitation({
       ...pending,
       invitedEmail: cleanEmail,
@@ -134,6 +135,7 @@ export async function sendProjectInvitation(projectId, email, role) {
     res.data.senderId = store.currentUser?.id || '';
 
     try {
+      await ensureProjectPublished(projectId);
       await backend.createInvitation(res.data);
     } catch (err) {
       store.discardInvitation(res.data.id);
@@ -178,6 +180,7 @@ export async function resendProjectInvitation(invitationId) {
   try {
     const backend = await getBackend();
     if (backend.resendInvitation) {
+      await ensureProjectPublished(res.data.projectId);
       await backend.resendInvitation(res.data);
     } else if (backend.updateInvitationStatus) {
       await backend.updateInvitationStatus(invitationId, 'Pending');
@@ -348,19 +351,21 @@ export function useRealtimeProjects(currentUser, onProjectsUpdate, onError) {
  * Shares project data (tasks, requirements, bugs, ...) with teammates through
  * Firestore. Returns a handle immediately; it does nothing without Firestore.
  */
-export function startProjectSync(currentUser, { onRemoteChange } = {}) {
+let activeSyncReady = null; // resolves to the running sync engine (or null)
+
+export function startProjectSync(currentUser, { onRemoteChange, onConflict } = {}) {
   const userId = currentUser?.uid || currentUser?.id;
   let engine = null;
   let pendingRemote = null;
   let cancelled = false;
 
-  if (userId) {
-    Promise.all([getBackend(), import('./projectSync.js')]).then(([backend, { createProjectSync }]) => {
-      if (cancelled || !backend?.remote || !backend.projectSyncTransport) return;
-      engine = createProjectSync({ store, transport: backend.projectSyncTransport, userId, onRemoteChange });
-      if (pendingRemote) engine.setRemoteProjects(pendingRemote);
-    }).catch(err => console.warn('[ProjectSync] unavailable:', err));
-  }
+  const ready = !userId ? Promise.resolve(null) : Promise.all([getBackend(), import('./projectSync.js')]).then(([backend, { createProjectSync }]) => {
+    if (cancelled || !backend?.remote || !backend.projectSyncTransport) return null;
+    engine = createProjectSync({ store, transport: backend.projectSyncTransport, userId, onRemoteChange, onConflict });
+    if (pendingRemote) engine.setRemoteProjects(pendingRemote);
+    return engine;
+  }).catch(err => { console.warn('[ProjectSync] unavailable:', err); return null; });
+  activeSyncReady = ready;
 
   return {
     setRemoteProjects(ids) {
@@ -369,6 +374,23 @@ export function startProjectSync(currentUser, { onRemoteChange } = {}) {
     stop() {
       cancelled = true;
       engine?.stop();
+      if (activeSyncReady === ready) activeSyncReady = null;
     }
   };
+}
+
+// Firestore only accepts invitations for a project its owner has published.
+async function ensureProjectPublished(projectId) {
+  const engine = await activeSyncReady;
+  if (engine) await engine.ensurePublished(projectId);
+}
+
+// Cloud transport for live presence and team activity, or null without Firestore.
+export async function getTeamLiveTransport() {
+  try {
+    const backend = await getBackend();
+    return backend?.remote && backend.teamLiveTransport ? backend.teamLiveTransport : null;
+  } catch {
+    return null;
+  }
 }

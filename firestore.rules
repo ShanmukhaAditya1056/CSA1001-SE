@@ -127,14 +127,37 @@ service cloud.firestore {
           && p.get('members', {}).get(request.auth.uid, {}).get('role', 'Viewer') != 'Viewer');
     }
 
-    match /projects/{projectId}/records/{recordId} {
-      allow read: if signedIn() && canReadProject(projectId);
-      allow create, update: if signedIn() && canWriteProject(projectId)
-        && request.resource.data.keys().hasOnly(['kind', 'id', 'data', 'updatedBy', 'updatedAt'])
+    // rev is a version number: an update must build on the stored version
+    // (rev + 1), so an upload based on an outdated copy is refused instead of
+    // overwriting a teammate's change. The app then merges and retries.
+    function validRecord(recordId) {
+      return request.resource.data.keys().hasOnly(['kind', 'id', 'data', 'rev', 'updatedBy', 'updatedAt'])
         && request.resource.data.data is string
+        && request.resource.data.rev is int
         && recordId == request.resource.data.kind + '__' + request.resource.data.id
         && request.resource.data.updatedBy == request.auth.uid;
+    }
+
+    match /projects/{projectId}/records/{recordId} {
+      allow read: if signedIn() && canReadProject(projectId);
+      allow create: if signedIn() && canWriteProject(projectId) && validRecord(recordId);
+      allow update: if signedIn() && canWriteProject(projectId) && validRecord(recordId)
+        && request.resource.data.rev == resource.data.get('rev', 0) + 1;
       allow delete: if signedIn() && canWriteProject(projectId);
+    }
+
+    // Each member's presence heartbeat and recent team actions. Members read
+    // everyone's; each person writes only their own document.
+    match /projects/{projectId}/live/{uid} {
+      allow read: if signedIn() && canReadProject(projectId);
+      allow create, update: if signedIn()
+        && uid == request.auth.uid
+        && canReadProject(projectId)
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'email', 'photoURL', 'currentHash', 'lastSeen', 'actions'])
+        && request.resource.data.get('uid', uid) == uid
+        && request.resource.data.get('actions', '') is string
+        && request.resource.data.get('actions', '').size() < 60000;
+      allow delete: if false;
     }
 
     // ---------------------------------------------------------- invitations
@@ -158,11 +181,13 @@ service cloud.firestore {
 
       allow list: if signedIn() && (isSender() || isInvitee());
 
-      // New invitations must come from the caller and start out pending.
+      // New invitations must come from the caller, start out pending, and be
+      // sent by the owner of the (published) project they invite to.
       allow create: if signedIn()
         && (request.resource.data.get('senderId', '') == request.auth.uid
           || request.resource.data.get('inviterId', '') == request.auth.uid)
-        && request.resource.data.get('status', '').lower() == 'pending';
+        && request.resource.data.get('status', '').lower() == 'pending'
+        && projectDoc(request.resource.data.get('projectId', 'none')).get('createdBy', null) == request.auth.uid;
 
       // Sender: resend (back to pending with new expiry) or revoke.
       // Invitee: accept or decline a pending, unexpired invitation. Nobody can

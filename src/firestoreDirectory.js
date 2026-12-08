@@ -5,6 +5,7 @@
 //   invitations/{id}       — top-level invitations collection with live onSnapshot listener
 //   projects/{projectId}   — workspace project document (owner publishes; invitees join on accept)
 //   projects/{projectId}/records/{kind}__{id} — shared project data (see projectSync.js)
+//   projects/{projectId}/live/{uid} — a member's presence heartbeat + recent actions (collab.js)
 import {
   initializeFirestore,
   getFirestore,
@@ -218,6 +219,28 @@ export function useRealtimeProjects(currentUser, onProjectsUpdate, onError) {
   );
 }
 
+// Cloud side of collab.js: one document per member per project carrying their
+// presence heartbeat and last few team actions.
+export const teamLiveTransport = {
+  async publish(projectId, uid, fields) {
+    const r = rest();
+    await r.commit([{
+      update: { name: r.docName(`projects/${projectId}/live`, uid), fields: toFields(fields) },
+      updateMask: { fieldPaths: Object.keys(fields) }
+    }]);
+  },
+
+  watch(projectId, onDocs, onError) {
+    return watchLive(
+      () => collection(db(), 'projects', projectId, 'live'),
+      () => rest().list(`projects/${projectId}/live`),
+      onDocs,
+      onError,
+      { retryOnError: true }
+    );
+  }
+};
+
 // Cloud side of projectSync.js. All writes go over REST (the SDK's writes can
 // hang on networks that block its connection); reads use a live listener
 // with REST polling as the fallback.
@@ -233,7 +256,7 @@ export const projectSyncTransport = {
   },
 
   watchRecords(projectId, onDocs, onError) {
-    const map = docs => docs.map(d => ({ id: d.id, kind: d.kind, data: d.data }));
+    const map = docs => docs.map(d => ({ id: d.id, kind: d.kind, data: d.data, rev: d.rev }));
     return watchLive(
       () => collection(db(), 'projects', projectId, 'records'),
       async () => map(await rest().list(`projects/${projectId}/records`)),
@@ -488,6 +511,7 @@ export const firestoreBackend = {
   },
 
   projectSyncTransport,
+  teamLiveTransport,
 
   subscribeInbox(email, onChange, onError) {
     const cleanEmail = (email || '').toLowerCase().trim();

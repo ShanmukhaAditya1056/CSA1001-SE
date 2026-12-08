@@ -1,6 +1,11 @@
 // Shares project data (requirements, sprints, tasks, tests, bugs, releases)
 // between teammates. Each record is one cloud document:
-//   projects/{projectId}/records/{kind}__{id}  ->  { kind, id, data: <JSON>, updatedBy, updatedAt }
+//   projects/{projectId}/records/{kind}__{id}  ->  { kind, id, data: <JSON>, rev, updatedBy, updatedAt }
+//
+// rev is a version number. The rules only accept an update whose rev is the
+// stored rev + 1, so an upload based on an outdated copy is refused instead of
+// silently overwriting a teammate's edit. The engine then merges field by
+// field (using the last synced copy as the base) and uploads again.
 //
 // The local store stays the working copy. This engine pushes local changes,
 // merges teammates' changes back in, and propagates deletions. What was last
@@ -18,6 +23,9 @@ const STATE_PREFIX = 'devtrack_sync_v1_';
 const MAX_DOC_CHARS = 900000; // Firestore documents are capped at 1 MiB
 const BATCH_LIMIT = 400;      // Firestore commits accept at most 500 writes
 const RETRY_MS = 15000;
+// Only ever appended: trimming the local copy must not delete teammates'
+// history in the cloud.
+const APPEND_ONLY_KINDS = new Set(['auditLogs']);
 // Legacy default project id that every browser shared; never synced as-is.
 export const LEGACY_DEFAULT_PROJECT_ID = 'proj-001';
 
@@ -28,6 +36,29 @@ export function hashString(str) {
 }
 
 export const docIdFor = (kind, id) => `${kind}__${id}`;
+
+// Bookkeeping fields: both sides always touch them, so they never count as a conflict.
+const MERGE_IGNORED = new Set(['updatedAt']);
+
+// Three-way merge of two edited copies of the same record. Fields changed on
+// only one side keep that change; a field changed on both sides takes the
+// teammate's (remote) value and is reported as a conflict.
+export function mergeRecords(base, local, remote) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const merged = { ...remote };
+  const conflicts = [];
+  new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)]).forEach(key => {
+    const localChanged = !same(local[key], base[key]);
+    const remoteChanged = !same(remote[key], base[key]);
+    if (localChanged && !remoteChanged) {
+      if (key in local) merged[key] = local[key]; else delete merged[key];
+    } else if (localChanged && remoteChanged && !same(local[key], remote[key]) && !MERGE_IGNORED.has(key)) {
+      conflicts.push(key);
+    }
+  });
+  if (local.updatedAt && remote.updatedAt) merged.updatedAt = local.updatedAt > remote.updatedAt ? local.updatedAt : remote.updatedAt;
+  return { merged, conflicts };
+}
 
 export function parseDocId(docId) {
   const at = docId.indexOf('__');
@@ -71,18 +102,22 @@ export function buildRecordWrites(r, projectId, uid, { upserts = [], deletes = [
   const path = `projects/${projectId}/records`;
   const stamp = new Date().toISOString();
   return [
-    ...upserts.map(u => ({ update: { name: r.docName(path, u.docId), fields: toFields({ kind: u.kind, id: u.id, data: u.data, updatedBy: uid, updatedAt: stamp }) } })),
+    ...upserts.map(u => ({ update: { name: r.docName(path, u.docId), fields: toFields({ kind: u.kind, id: u.id, data: u.data, rev: u.rev, updatedBy: uid, updatedAt: stamp }) } })),
     ...deletes.map(docId => ({ delete: r.docName(path, docId) }))
   ];
 }
 
-export function createProjectSync({ store, transport, userId, storage = globalThis.localStorage, debounceMs = 400, onRemoteChange = () => {}, log = console }) {
+export function createProjectSync({ store, transport, userId, storage = globalThis.localStorage, debounceMs = 400, onRemoteChange = () => {}, onConflict = () => {}, log = console }) {
   const stateKey = STATE_PREFIX + userId;
   let state;
   try { state = JSON.parse(storage?.getItem(stateKey) || 'null'); } catch { state = null; }
   if (!state || typeof state !== 'object') state = {};
   state.records ||= {};   // projectId -> { docId: hash }
   state.published ||= {}; // projectId -> { hash, uids }
+  state.revs ||= {};      // projectId -> { docId: rev last seen/written }
+  // Last synced content per record: the base for three-way merges. Kept in
+  // memory only; rebuilt from records that are in sync when a project loads.
+  const base = new Map();
 
   const remoteProjects = new Set(); // projects the cloud says we belong to
   const watchers = new Map();       // projectId -> { unsub, ready }
@@ -121,6 +156,11 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
     });
   }
 
+  // Preferences saved before they were stored on the project lived only here.
+  function legacyPreferences(projectId) {
+    try { return JSON.parse(globalThis.localStorage?.getItem(`devtrack_team_prefs_${projectId}`) || 'null'); } catch { return null; }
+  }
+
   function projectPayload(project) {
     const members = {};
     store.getMembers(project.id).forEach(m => {
@@ -137,26 +177,33 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
       description: project.description || '',
       startDate: project.startDate || null,
       endDate: project.endDate || null,
+      // Team working agreements (WIP limits, quality gates...) apply to everyone.
+      preferences: project.preferences || legacyPreferences(project.id),
       createdBy: userId
     };
     return { fields, members };
   }
 
+  // Publishes one owned project if it changed since the last publish.
+  async function publishOne(project) {
+    const { fields, members } = projectPayload(project);
+    const uids = Object.keys(members).sort();
+    const hash = hashString(JSON.stringify({ fields, members }));
+    const prev = state.published[project.id];
+    if (prev?.hash === hash) return;
+    const removedUids = (prev?.uids || []).filter(u => !members[u]);
+    // An invitee may have created the cloud document before the owner ever
+    // published it; the owner proves ownership with an invitation they sent.
+    const claimInviteId = store.getProjectInvitations(project.id).find(i => i.inviterId === userId)?.id || null;
+    await transport.publishProject(project.id, { fields, members, removedUids, claimInviteId });
+    state.published[project.id] = { hash, uids };
+    saveState();
+  }
+
   async function publishOwned() {
     for (const project of ownedProjects()) {
-      const { fields, members } = projectPayload(project);
-      const uids = Object.keys(members).sort();
-      const hash = hashString(JSON.stringify({ fields, members }));
-      const prev = state.published[project.id];
-      if (prev?.hash === hash) continue;
-      const removedUids = (prev?.uids || []).filter(u => !members[u]);
-      // An invitee may have created the cloud document before the owner ever
-      // published it; the owner proves ownership with an invitation they sent.
-      const claimInviteId = store.getProjectInvitations(project.id).find(i => i.inviterId === userId)?.id || null;
       try {
-        await transport.publishProject(project.id, { fields, members, removedUids, claimInviteId });
-        state.published[project.id] = { hash, uids };
-        saveState();
+        await publishOne(project);
       } catch (err) {
         log.warn?.(`[projectSync] could not publish project ${project.id}:`, err?.code || err?.message || err);
         retryLater();
@@ -182,24 +229,43 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
   function handleRemote(projectId, docs) {
     if (stopped) return;
     const known = (state.records[projectId] ||= {});
+    const revs = (state.revs[projectId] ||= {});
     const local = new Map(store.getSyncRecords(projectId).map(r => [docIdFor(r.kind, r.id), wireJson(r.record)]));
     const upserts = [];
     const deletes = [];
     const seen = new Set();
+    const baseKey = id => `${projectId}/${id}`;
+
+    // Records that are in sync can serve as the merge base for later edits.
+    local.forEach((json, id) => { if (json && known[id] === hashString(json) && !base.has(baseKey(id))) base.set(baseKey(id), json); });
 
     docs.forEach(doc => {
       if (!doc?.id || typeof doc.data !== 'string') return;
       seen.add(doc.id);
       const h = hashString(doc.data);
-      if (known[doc.id] === h) return;           // nothing new from the cloud
+      const rev = Number(doc.rev) || 0;
+      if (known[doc.id] === h) { revs[doc.id] = Math.max(revs[doc.id] || 0, rev); return; } // nothing new
       const mine = local.get(doc.id);
-      if (mine && hashString(mine) === h) { known[doc.id] = h; return; } // same content already
+      revs[doc.id] = rev;
+      if (mine && hashString(mine) === h) { known[doc.id] = h; base.set(baseKey(doc.id), doc.data); return; } // same content already
       const ref = parseDocId(doc.id);
       let record;
       try { record = JSON.parse(doc.data); } catch { return; }
       if (!ref || record?.id !== ref.id) return;
-      upserts.push({ kind: ref.kind, record });  // teammate's newer version wins
+
+      const editedHere = mine && known[doc.id] !== undefined && hashString(mine) !== known[doc.id];
+      const baseJson = base.get(baseKey(doc.id));
+      if (editedHere && baseJson) {
+        // Both sides changed it: keep both sets of changes.
+        const { merged, conflicts } = mergeRecords(JSON.parse(baseJson), JSON.parse(mine), record);
+        upserts.push({ kind: ref.kind, record: merged });
+        onConflict({ projectId, kind: ref.kind, id: ref.id, title: merged.title || merged.name || '', fields: conflicts });
+      } else {
+        if (editedHere) onConflict({ projectId, kind: ref.kind, id: ref.id, title: record.title || record.name || '', fields: ['*'] });
+        upserts.push({ kind: ref.kind, record }); // teammate's newer version
+      }
       known[doc.id] = h;
+      base.set(baseKey(doc.id), doc.data);
     });
 
     Object.keys(known).forEach(docId => {
@@ -207,6 +273,8 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
       const mine = local.get(docId);
       const editedHere = mine && hashString(mine) !== known[docId];
       delete known[docId];
+      delete revs[docId];
+      base.delete(baseKey(docId));
       // Deleted by a teammate. Keep it only if it was edited here meanwhile
       // (it will be uploaded again by the next push).
       if (mine && !editedHere) {
@@ -227,6 +295,7 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
 
   async function pushProject(projectId) {
     const known = (state.records[projectId] ||= {});
+    const revs = (state.revs[projectId] ||= {});
     const upserts = [];
     const seen = new Set();
     store.getSyncRecords(projectId).forEach(({ kind, id, record }) => {
@@ -235,23 +304,33 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
       const docId = docIdFor(kind, id);
       seen.add(docId);
       const h = hashString(data);
-      if (known[docId] !== h) upserts.push({ docId, kind, id, data, h });
+      if (known[docId] !== h) upserts.push({ docId, kind, id, data, h, rev: (revs[docId] || 0) + 1 });
     });
-    const deletes = Object.keys(known).filter(docId => !seen.has(docId));
+    const deletes = Object.keys(known).filter(docId => !seen.has(docId) && !APPEND_ONLY_KINDS.has(parseDocId(docId)?.kind));
+
+    const commit = async (up, del) => {
+      await transport.commitRecords(projectId, { upserts: up.map(({ h, ...u }) => u), deletes: del });
+      up.forEach(u => { known[u.docId] = u.h; revs[u.docId] = u.rev; base.set(`${projectId}/${u.docId}`, u.data); });
+      del.forEach(d => { delete known[d]; delete revs[d]; base.delete(`${projectId}/${d}`); });
+      saveState();
+    };
 
     while (upserts.length || deletes.length) {
       const up = upserts.splice(0, BATCH_LIMIT);
       const del = deletes.splice(0, BATCH_LIMIT - up.length);
       try {
-        await transport.commitRecords(projectId, { upserts: up.map(({ h, ...u }) => u), deletes: del });
+        await commit(up, del);
       } catch (err) {
-        log.warn?.(`[projectSync] could not upload changes for ${projectId}:`, err?.code || err?.message || err);
+        if (up.length + del.length > 1) {
+          // One outdated record refuses the whole batch. Send them one by one so
+          // the rest still go through; the outdated ones merge on the next read.
+          for (const u of up) { try { await commit([u], []); } catch {} }
+          for (const d of del) { try { await commit([], [d]); } catch {} }
+        }
+        log.warn?.(`[projectSync] some changes for ${projectId} were not uploaded yet:`, err?.code || err?.message || err);
         retryLater();
         return;
       }
-      up.forEach(u => { known[u.docId] = u.h; });
-      del.forEach(d => { delete known[d]; });
-      saveState();
     }
   }
 
@@ -297,6 +376,13 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
       schedule();
     },
     flushNow: flush,
+    // Invitations can only be created for a published project; make sure the
+    // owner's project is in the cloud first. Throws if publishing fails.
+    async ensurePublished(projectId) {
+      const project = ownedProjects().find(p => p.id === projectId);
+      if (project) await publishOne(project);
+      schedule();
+    },
     stop() {
       stopped = true;
       clearTimeout(timer);

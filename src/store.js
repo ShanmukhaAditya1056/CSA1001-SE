@@ -13,7 +13,8 @@ const STORE_KEY = 'devtrack_store';
 const VALID_ROLES = ROLES;
 
 // Project data shared with teammates through the cloud (see projectSync.js).
-export const SYNC_KINDS = ['requirements', 'requirementHistory', 'sprints', 'tasks', 'testCases', 'testRuns', 'bugs', 'releases'];
+export const SYNC_KINDS = ['requirements', 'requirementHistory', 'sprints', 'tasks', 'testCases', 'testRuns', 'bugs', 'releases', 'auditLogs'];
+const PERSONAL_AUDIT_TYPES = ['AUTH_LOGOUT', 'FIREBASE_AUTH_LOGIN'];
 
 function generateId() {
   return crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now() + '-' + Math.random().toString(36).slice(2, 9);
@@ -464,6 +465,8 @@ class Store {
     data.auditLogs.unshift({
       id: generateId(),
       timestamp: now(),
+      // Project entries are shared with the team; sign-in/out stays personal.
+      projectId: PERSONAL_AUDIT_TYPES.includes(entry.type) ? null : (data.activeProjectId || null),
       ...entry
     });
     if (data.auditLogs.length > 100) data.auditLogs = data.auditLogs.slice(0, 100);
@@ -541,7 +544,7 @@ class Store {
     const ownerPublished = remoteProj.createdBy && remoteProj.createdBy !== myId;
     if (remoteProj.createdBy) p.createdBy = remoteProj.createdBy;
     if (ownerPublished) {
-      ['name', 'key', 'description', 'startDate', 'endDate'].forEach(f => {
+      ['name', 'key', 'description', 'startDate', 'endDate', 'preferences'].forEach(f => {
         if (remoteProj[f] !== undefined && remoteProj[f] !== null) p[f] = remoteProj[f];
       });
     }
@@ -608,6 +611,11 @@ class Store {
     deletes.forEach(({ kind, id }) => {
       if (data[kind]) data[kind] = data[kind].filter(r => r.id !== id);
     });
+    // Keep the activity log newest-first and within its usual size.
+    if (upserts.some(u => u.kind === 'auditLogs')) {
+      data.auditLogs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+      if (data.auditLogs.length > 100) data.auditLogs = data.auditLogs.slice(0, 100);
+    }
     this._save();
   }
 
@@ -742,7 +750,7 @@ class Store {
     };
     data.members.push(member);
 
-    this.addAuditLog({
+    this.addAuditLog({ projectId: projectId,
       type: 'MEMBER_ADDED',
       title: `Team Member Added: ${user.name}`,
       details: `${user.email} was added directly to project [${project.key}] with role: ${member.role}`,
@@ -783,7 +791,7 @@ class Store {
       }
     }
 
-    this.addAuditLog({
+    this.addAuditLog({ projectId: member.projectId,
       type: 'MEMBER_ROLE_CHANGED',
       title: `Project Role Changed: ${member.userName || member.userEmail}`,
       details: `${member.userEmail} role changed from ${oldRole} to ${role}`,
@@ -813,7 +821,7 @@ class Store {
 
     data.members = data.members.filter(m => m.id !== memberId);
 
-    this.addAuditLog({
+    this.addAuditLog({ projectId: member.projectId,
       type: 'MEMBER_REMOVED',
       title: `Team Member Removed: ${member.userName || member.userEmail}`,
       details: `${member.userEmail} was removed from the project`,
@@ -1019,7 +1027,7 @@ class Store {
     if (!data.invitations) data.invitations = [];
     data.invitations.unshift(invitation);
 
-    this.addAuditLog({
+    this.addAuditLog({ projectId: projectId,
       type: 'INVITATION_SENT',
       title: `Project Invitation Sent: ${cleanEmail}`,
       details: `Invited to project [${invitation.projectKey}] with role: ${invitation.role}`,
@@ -1116,7 +1124,7 @@ class Store {
           addedAt: local.acceptedAt
         });
       }
-      this.addAuditLog({
+      this.addAuditLog({ projectId: remote.projectId,
         type: 'INVITATION_ACCEPTED',
         title: `Team Member Joined: ${remote.inviteeName || email}`,
         details: `Accepted invitation to project [${remote.projectKey}] as ${remote.role}`,
@@ -1331,7 +1339,7 @@ class Store {
     inv.acceptedAt = now();
     data.activeProjectId = inv.projectId;
 
-    this.addAuditLog({
+    this.addAuditLog({ projectId: inv.projectId,
       type: 'INVITATION_ACCEPTED',
       title: `Team Member Joined: ${data.currentUser.name}`,
       details: `Accepted invitation to project [${inv.projectKey}] as ${member.role}`,
@@ -1354,7 +1362,7 @@ class Store {
     inv.status = 'Declined';
     inv.declinedAt = now();
 
-    this.addAuditLog({
+    this.addAuditLog({ projectId: inv.projectId,
       type: 'INVITATION_DECLINED',
       title: `Invitation Declined: ${data.currentUser.name}`,
       details: `Declined invitation to project [${inv.projectKey}]`,
@@ -1444,7 +1452,7 @@ class Store {
       id: generateId(), requirementId: req.id, field: 'status',
       oldValue: '', newValue: req.status, changedBy: data.currentUser.id, changedAt: now()
     });
-    this.addAuditLog({ type: 'REQUIREMENT_CREATED', title: `Requirement Created: ${req.title}`, details: `[${req.priority}] ${req.status}`, author: data.currentUser.name, icon: 'rule', color: 'text-primary' });
+    this.addAuditLog({ projectId: projectId, type: 'REQUIREMENT_CREATED', title: `Requirement Created: ${req.title}`, details: `[${req.priority}] ${req.status}`, author: data.currentUser.name, icon: 'rule', color: 'text-primary' });
     this._save();
     return { data: req };
   }
@@ -1470,7 +1478,7 @@ class Store {
     });
     data.requirements[idx] = { ...old, ...safe, updatedAt: now() };
     if (changed.length) {
-      this.addAuditLog({ type: 'REQUIREMENT_UPDATED', title: `Requirement Updated: ${data.requirements[idx].title}`, details: `Changed: ${changed.join(', ')}`, author: data.currentUser.name, icon: 'edit_note', color: 'text-primary' });
+      this.addAuditLog({ projectId: old.projectId, type: 'REQUIREMENT_UPDATED', title: `Requirement Updated: ${data.requirements[idx].title}`, details: `Changed: ${changed.join(', ')}`, author: data.currentUser.name, icon: 'edit_note', color: 'text-primary' });
     }
     this._save();
     return { data: data.requirements[idx] };
@@ -1490,10 +1498,10 @@ class Store {
 
     data.requirements.splice(idx, 1);
     data.requirementHistory = data.requirementHistory.filter(h => h.requirementId !== id);
-    this.addAuditLog({
+    this.addAuditLog({ projectId: old.projectId,
       type: 'REQUIREMENT_DELETED',
       title: 'Requirement Deleted: ' + old.title,
-      details: '[' + old.priority + '] ID: ' + old.id,
+      details: '[' + old.priority + '] ' + old.status,
       author: data.currentUser.name,
       icon: 'delete',
       color: 'text-status-defect'
@@ -1610,10 +1618,10 @@ class Store {
     if (denied) return denied;
 
     data.tasks.splice(idx, 1);
-    this.addAuditLog({
+    this.addAuditLog({ projectId: task.projectId,
       type: 'TASK_DELETED',
       title: 'Task Deleted: ' + task.title,
-      details: 'ID: ' + task.id,
+      details: 'Status: ' + task.status,
       author: data.currentUser.name,
       icon: 'delete',
       color: 'text-status-defect'
@@ -1664,10 +1672,10 @@ class Store {
 
     data.testCases.splice(idx, 1);
     data.testRuns = data.testRuns.filter(r => r.testCaseId !== id);
-    this.addAuditLog({
+    this.addAuditLog({ projectId: tc.projectId,
       type: 'TESTCASE_DELETED',
       title: 'Test Case Deleted: ' + tc.title,
-      details: 'ID: ' + tc.id,
+      details: 'Type: ' + (tc.type || 'Manual'),
       author: data.currentUser.name,
       icon: 'delete',
       color: 'text-status-defect'
@@ -1694,7 +1702,7 @@ class Store {
     if (!TEST_RESULTS.includes(runData.result)) return { error: `Invalid test result: ${runData.result}` };
     const run = { id: generateId(), testCaseId, projectId: tc.projectId, result: runData.result, notes: runData.notes || '', executedBy: data.currentUser.id, executedAt: now() };
     data.testRuns.push(run);
-    this.addAuditLog({ type: 'TEST_RUN_RECORDED', title: `Test Run ${run.result}: ${tc.title}`, details: run.notes || 'No output logs.', author: data.currentUser.name, icon: 'science', color: run.result === 'Passed' ? 'text-status-passed' : 'text-status-defect' });
+    this.addAuditLog({ projectId: tc.projectId, type: 'TEST_RUN_RECORDED', title: `Test Run ${run.result}: ${tc.title}`, details: run.notes || 'No output logs.', author: data.currentUser.name, icon: 'science', color: run.result === 'Passed' ? 'text-status-passed' : 'text-status-defect' });
     this._save();
     return { data: run };
   }
@@ -1728,7 +1736,7 @@ class Store {
     }
     const bug = { id: generateId(), projectId, ...bugData, status: 'Open', reporterId: data.currentUser.id, createdAt: now(), updatedAt: now() };
     data.bugs.push(bug);
-    this.addAuditLog({ type: 'BUG_FILED', title: `Defect Filed: ${bug.title}`, details: `[${bug.severity}] Open`, author: data.currentUser.name, icon: 'pest_control', color: 'text-status-defect' });
+    this.addAuditLog({ projectId: projectId, type: 'BUG_FILED', title: `Defect Filed: ${bug.title}`, details: `[${bug.severity}] Open`, author: data.currentUser.name, icon: 'pest_control', color: 'text-status-defect' });
     this._save();
     return { data: bug };
   }
@@ -1754,7 +1762,7 @@ class Store {
       data.bugs[idx].statusHistory = [...(bug.statusHistory || []), { from: bug.status, to: safe.status, by: data.currentUser.id, at: now() }];
     }
     if (safe.status && safe.status !== bug.status) {
-      this.addAuditLog({ type: 'BUG_STATUS_CHANGED', title: `Defect ${bug.status} → ${safe.status}: ${bug.title}`, details: `Severity ${bug.severity}`, author: data.currentUser.name, icon: 'pest_control', color: 'text-status-defect' });
+      this.addAuditLog({ projectId: bug.projectId, type: 'BUG_STATUS_CHANGED', title: `Defect ${bug.status} → ${safe.status}: ${bug.title}`, details: `Severity ${bug.severity}`, author: data.currentUser.name, icon: 'pest_control', color: 'text-status-defect' });
     }
     this._save();
     return { data: data.bugs[idx] };
@@ -1769,10 +1777,10 @@ class Store {
     if (denied) return denied;
 
     data.bugs.splice(idx, 1);
-    this.addAuditLog({
+    this.addAuditLog({ projectId: bug.projectId,
       type: 'BUG_DELETED',
       title: 'Defect Deleted: ' + bug.title,
-      details: 'ID: ' + bug.id,
+      details: '[' + bug.severity + '] ' + bug.status,
       author: data.currentUser.name,
       icon: 'delete',
       color: 'text-status-defect'
@@ -1794,7 +1802,7 @@ class Store {
     if (!RELEASE_STATUSES.includes(status)) return { error: `Invalid release status: ${status}` };
     const rel = { id: generateId(), projectId, ...relData, name: relData.name.trim(), status, createdBy: data.currentUser.id, createdAt: now(), updatedAt: now() };
     data.releases.push(rel);
-    this.addAuditLog({ type: 'RELEASE_CREATED', title: `Release Gate Created: ${rel.name}`, details: `Status ${rel.status}`, author: data.currentUser.name, icon: 'rocket_launch', color: 'text-status-release' });
+    this.addAuditLog({ projectId: projectId, type: 'RELEASE_CREATED', title: `Release Gate Created: ${rel.name}`, details: `Status ${rel.status}`, author: data.currentUser.name, icon: 'rocket_launch', color: 'text-status-release' });
     this._save();
     return { data: rel };
   }
@@ -1814,7 +1822,7 @@ class Store {
     const prevStatus = data.releases[idx].status;
     data.releases[idx] = { ...data.releases[idx], ...safe, updatedAt: now() };
     if (safe.status && safe.status !== prevStatus) {
-      this.addAuditLog({ type: 'RELEASE_STATUS_CHANGED', title: `Release ${prevStatus} → ${safe.status}: ${data.releases[idx].name}`, details: 'Release gate status updated.', author: data.currentUser.name, icon: 'rocket_launch', color: 'text-status-release' });
+      this.addAuditLog({ projectId: data.releases[idx].projectId, type: 'RELEASE_STATUS_CHANGED', title: `Release ${prevStatus} → ${safe.status}: ${data.releases[idx].name}`, details: 'Release gate status updated.', author: data.currentUser.name, icon: 'rocket_launch', color: 'text-status-release' });
     }
     this._save();
     return { data: data.releases[idx] };

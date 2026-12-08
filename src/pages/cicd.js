@@ -552,6 +552,12 @@ function startLivePipelineStream(container) {
   let sseConnected = false;
   let eventSource = null;
 
+  const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+  if (!isLocalHost) {
+    runClientStreamGenerator(container);
+    return;
+  }
+
   try {
     eventSource = new EventSource('http://localhost:4000/api/v1/cicd/stream');
     eventSource.onmessage = (event) => {

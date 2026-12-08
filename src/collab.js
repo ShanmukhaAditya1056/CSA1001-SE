@@ -1,10 +1,17 @@
 // DevTrack Enterprise Real-Time Team Collaboration & Live Presence Engine
 import { store } from './store.js';
-import { showToast, escapeHtml } from './ui.js';
+import { showToast } from './ui.js';
 import { dispatchWebhookEvent } from './webhooks.js';
 
 const CHANNEL_NAME = 'devtrack_team_collab_bus';
 const PRESENCE_TTL_MS = 15000; // 15 seconds before inactive peer is removed
+// Teammates on other devices are seen through the cloud: a heartbeat every
+// 30s, and they count as online for 90s after their last one.
+const REMOTE_HEARTBEAT_MS = 30000;
+const REMOTE_PRESENCE_TTL_MS = 90000;
+const REMOTE_ACTIONS_KEPT = 20;
+
+const str = (v, max = 300) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, max);
 
 class TeamCollabEngine {
   constructor() {
@@ -14,6 +21,8 @@ class TeamCollabEngine {
     this.presenceListeners = new Set();
     this.activityListeners = new Set();
     this.heartbeatInterval = null;
+    this.remote = null;
+    this.remoteTimer = null;
 
     if (typeof window !== 'undefined') {
       try {
@@ -118,6 +127,7 @@ class TeamCollabEngine {
 
     // Send to other tabs / teammates
     this._send(payload);
+    this._publishRemoteAction(payload);
 
     // Outbound Webhook Integration Dispatch
     const webhookEventMap = {
@@ -177,7 +187,8 @@ class TeamCollabEngine {
         if (!isMe) {
           const pref = getTeamPreferences(activeProject.id);
           if (pref.toastOnTeamActivity) {
-            showToast(`⚡ ${escapeHtml(msg.user.name)}: ${escapeHtml(msg.title)} (${escapeHtml(msg.details)})`, 'info');
+            // showToast renders text (not HTML), so no escaping here.
+            showToast(`⚡ ${msg.user.name}: ${msg.title} (${msg.details})`, 'info');
           }
           // Trigger route refresh to reflect state updates smoothly
           window.dispatchEvent(new CustomEvent('devtrack:team-action', { detail: msg }));
@@ -195,7 +206,7 @@ class TeamCollabEngine {
     const now = Date.now();
     let changed = false;
     for (const [uid, peer] of this.activePeers.entries()) {
-      if (now - peer.lastSeen > PRESENCE_TTL_MS) {
+      if (now - peer.lastSeen > (peer.ttl || PRESENCE_TTL_MS)) {
         this.activePeers.delete(uid);
         changed = true;
       }
@@ -223,7 +234,7 @@ class TeamCollabEngine {
 
     for (const [uid, peer] of this.activePeers.entries()) {
       if (me && uid === me.id) continue;
-      if (now - peer.lastSeen <= PRESENCE_TTL_MS) {
+      if (now - peer.lastSeen <= (peer.ttl || PRESENCE_TTL_MS)) {
         if (!targetProjId || !peer.projectId || peer.projectId === targetProjId) {
           result.push({ ...peer.user, isMe: false, lastSeen: peer.lastSeen, currentHash: peer.currentHash });
         }
@@ -231,6 +242,141 @@ class TeamCollabEngine {
     }
 
     return result;
+  }
+
+  // ===== Cross-account presence & activity (through the cloud) =====
+  attachRemote(transport) {
+    this.detachRemote();
+    this.remote = { transport, projectId: null, unsub: null, seen: new Set(), primed: false, mine: [], mineLoaded: false, pending: [] };
+    this._remoteTick();
+    this.remoteTimer = setInterval(() => this._remoteTick(), REMOTE_HEARTBEAT_MS);
+    // Switching projects: follow straight away rather than at the next heartbeat.
+    this.remoteStoreUnsub = store.subscribe(() => {
+      if (this.remote && (store.getActiveProject()?.id || null) !== this.remote.projectId) this._remoteTick();
+    });
+  }
+
+  detachRemote() {
+    clearInterval(this.remoteTimer);
+    this.remoteTimer = null;
+    this.remoteStoreUnsub?.();
+    this.remoteStoreUnsub = null;
+    if (this.remote?.unsub) { try { this.remote.unsub(); } catch {} }
+    this.remote = null;
+    this._dropRemotePeers();
+  }
+
+  _dropRemotePeers() {
+    let changed = false;
+    for (const [uid, peer] of this.activePeers.entries()) {
+      if (peer.remote) { this.activePeers.delete(uid); changed = true; }
+    }
+    if (changed) this._notifyPresence();
+  }
+
+  // Follows the active project and sends this user's heartbeat.
+  _remoteTick() {
+    const r = this.remote;
+    const user = store.currentUser;
+    if (!r || !user) return;
+    const pid = store.getActiveProject()?.id || null;
+    if (pid !== r.projectId) {
+      if (r.unsub) { try { r.unsub(); } catch {} }
+      Object.assign(r, { projectId: pid, unsub: null, seen: new Set(), primed: false, mine: [], mineLoaded: false, pending: [] });
+      this._dropRemotePeers();
+      if (pid) {
+        r.unsub = r.transport.watch(pid, docs => this._onRemoteDocs(pid, docs), () => {});
+      }
+    }
+    if (pid) {
+      r.transport.publish(pid, user.id, {
+        uid: user.id,
+        name: str(user.name || user.email, 120),
+        email: str(user.email, 200),
+        photoURL: str(user.photoURL || '', 500),
+        currentHash: str((typeof window !== 'undefined' && window.location.hash) || '#/dashboard', 200),
+        lastSeen: Date.now()
+      }).catch(() => {}); // e.g. project not shared yet; retried next heartbeat
+    }
+  }
+
+  _publishRemoteAction(payload) {
+    const r = this.remote;
+    if (!r || !r.projectId || payload.projectId !== r.projectId) return;
+    r.seen.add(payload.id);
+    // Until this user's earlier actions are loaded, queue instead of overwriting them.
+    if (!r.mineLoaded) { r.pending.unshift(payload); return; }
+    r.mine = [payload, ...r.mine].slice(0, REMOTE_ACTIONS_KEPT);
+    this._publishMine();
+  }
+
+  _publishMine() {
+    const r = this.remote;
+    const me = store.currentUser?.id;
+    if (!r || !r.projectId || !me) return;
+    r.transport.publish(r.projectId, me, { actions: JSON.stringify(r.mine), lastSeen: Date.now() }).catch(() => {});
+  }
+
+  _loadMine(actions) {
+    const r = this.remote;
+    r.mineLoaded = true;
+    actions.forEach(a => r.seen.add(str(a?.id, 60)));
+    r.mine = [...r.pending, ...actions].slice(0, REMOTE_ACTIONS_KEPT);
+    const hadPending = r.pending.length > 0;
+    r.pending = [];
+    if (hadPending) this._publishMine();
+  }
+
+  _onRemoteDocs(projectId, docs) {
+    const r = this.remote;
+    if (!r || projectId !== r.projectId) return;
+    const me = store.currentUser?.id;
+    const now = Date.now();
+    const history = [];
+
+    docs.forEach(doc => {
+      if (!doc?.id) return;
+      let actions = [];
+      try { actions = JSON.parse(doc.actions || '[]'); } catch {}
+      if (!Array.isArray(actions)) actions = [];
+
+      if (doc.id === me) {
+        // Keep this user's earlier actions when appending new ones.
+        if (!r.mineLoaded) this._loadMine(actions);
+        return;
+      }
+
+      const lastSeen = Number(doc.lastSeen) || 0;
+      const user = { id: doc.id, name: str(doc.name, 120) || 'Teammate', email: str(doc.email, 200), photoURL: str(doc.photoURL, 500) || null };
+      if (now - lastSeen <= REMOTE_PRESENCE_TTL_MS) {
+        this.activePeers.set(doc.id, { user, projectId, currentHash: str(doc.currentHash, 200), lastSeen, ttl: REMOTE_PRESENCE_TTL_MS, remote: true });
+      } else if (this.activePeers.get(doc.id)?.remote) {
+        this.activePeers.delete(doc.id);
+      }
+
+      actions.forEach(a => {
+        const id = str(a?.id, 60);
+        if (!id || r.seen.has(id)) return;
+        r.seen.add(id);
+        // Rebuild from plain strings; the sender is always the document's owner.
+        const msg = {
+          type: 'TEAM_ACTION', id, projectId, projectKey: str(a.projectKey, 20), user,
+          action: str(a.action, 60), title: str(a.title), details: str(a.details), timestamp: Number(a.timestamp) || now
+        };
+        if (r.primed) this._handleMessage(msg); else history.push(msg);
+      });
+    });
+
+    // No document of ours yet: nothing earlier to keep.
+    if (!r.mineLoaded) this._loadMine([]);
+
+    if (!r.primed) {
+      // What happened before this session: show in the activity feed, no toasts.
+      history.sort((a, b) => a.timestamp - b.timestamp).forEach(m => this._recordActivity(m));
+      this.activityLog.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      r.primed = true;
+    }
+    this._notifyPresence();
   }
 
   getRecentActivities(projectId = null) {
@@ -255,6 +401,9 @@ export const DEFAULT_TEAM_PREFERENCES = {
 
 export function getTeamPreferences(projectId) {
   if (!projectId) return { ...DEFAULT_TEAM_PREFERENCES };
+  // The project's copy is shared with the team (the owner publishes it).
+  const shared = store.getProject(projectId)?.preferences;
+  if (shared && typeof shared === 'object') return { ...DEFAULT_TEAM_PREFERENCES, ...shared };
   const raw = localStorage.getItem(`devtrack_team_prefs_${projectId}`);
   if (raw) {
     try {

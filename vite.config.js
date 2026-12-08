@@ -24,9 +24,6 @@ export default defineConfig({
           if (id.includes('@xterm')) {
             return 'vendor-xterm';
           }
-          if (id.includes('jspdf') || id.includes('html2canvas')) {
-            return 'vendor-compliance-pdf';
-          }
           if (id.includes('sortablejs')) {
             return 'vendor-sortable';
           }
