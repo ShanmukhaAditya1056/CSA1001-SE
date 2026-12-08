@@ -343,3 +343,32 @@ export function useRealtimeProjects(currentUser, onProjectsUpdate, onError) {
     try { unsub(); } catch {}
   };
 }
+
+/**
+ * Shares project data (tasks, requirements, bugs, ...) with teammates through
+ * Firestore. Returns a handle immediately; it does nothing without Firestore.
+ */
+export function startProjectSync(currentUser, { onRemoteChange } = {}) {
+  const userId = currentUser?.uid || currentUser?.id;
+  let engine = null;
+  let pendingRemote = null;
+  let cancelled = false;
+
+  if (userId) {
+    Promise.all([getBackend(), import('./projectSync.js')]).then(([backend, { createProjectSync }]) => {
+      if (cancelled || !backend?.remote || !backend.projectSyncTransport) return;
+      engine = createProjectSync({ store, transport: backend.projectSyncTransport, userId, onRemoteChange });
+      if (pendingRemote) engine.setRemoteProjects(pendingRemote);
+    }).catch(err => console.warn('[ProjectSync] unavailable:', err));
+  }
+
+  return {
+    setRemoteProjects(ids) {
+      if (engine) engine.setRemoteProjects(ids); else pendingRemote = ids;
+    },
+    stop() {
+      cancelled = true;
+      engine?.stop();
+    }
+  };
+}

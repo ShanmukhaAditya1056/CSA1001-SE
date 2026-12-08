@@ -103,5 +103,23 @@ export async function runFirestoreRestTests() {
   assert.deepStrictEqual(c.calls[0].body, { writes }, 'Writes are sent as one atomic commit');
   console.log('✓ Atomic commits post all writes together to :commit');
 
-  console.log('✓ All 6 Firestore REST Client tests PASSED!\n');
+  // 6. Arrays and maps round-trip; subcollections list across pages; array-contains queries
+  assert.deepStrictEqual(toValue(['a', 1]), { arrayValue: { values: [{ stringValue: 'a' }, { integerValue: '1' }] } });
+  assert.deepStrictEqual(fromDocument({ fields: {
+    ids: { arrayValue: { values: [{ stringValue: 'u1' }, { stringValue: 'u2' }] } },
+    members: { mapValue: { fields: { u1: { mapValue: { fields: { role: { stringValue: 'Owner' } } } } } } }
+  } }), { ids: ['u1', 'u2'], members: { u1: { role: 'Owner' } } });
+  const l = mockFetch((url) => {
+    if (url.includes('pageToken=p2')) return { json: { documents: [{ name: 'x/records/tasks__2', fields: { kind: { stringValue: 'tasks' } } }] } };
+    if (url.endsWith(':runQuery')) return { json: [{ document: { name: 'x/projects/p1', fields: { createdBy: { stringValue: 'u1' } } } }] };
+    return { json: { documents: [{ name: 'x/records/tasks__1', fields: { kind: { stringValue: 'tasks' }, id: { stringValue: '1' } } }], nextPageToken: 'p2' } };
+  });
+  const fl = createFirestoreRest({ projectId: 'demo-proj', getToken: async () => 'T', fetchImpl: l.fetchImpl });
+  assert.deepStrictEqual(await fl.list('projects/p1/records'), [{ id: 'tasks__1', kind: 'tasks' }, { id: 'tasks__2', kind: 'tasks' }]);
+  assert.strictEqual(l.calls[0].url, `${BASE}/projects/p1/records?pageSize=300`);
+  assert.deepStrictEqual(await fl.arrayContains('projects', 'memberIds', 'u1'), [{ id: 'p1', createdBy: 'u1' }]);
+  assert.strictEqual(l.calls[2].body.structuredQuery.where.fieldFilter.op, 'ARRAY_CONTAINS');
+  console.log('✓ Arrays/maps decode, subcollections list across pages, array-contains queries work');
+
+  console.log('✓ All 7 Firestore REST Client tests PASSED!\n');
 }

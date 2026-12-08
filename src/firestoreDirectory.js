@@ -3,7 +3,8 @@
 //   users/{uid}            — user profiles keyed by auth UID (merge: true)
 //   userDirectory/{email}  — one record per registered account (lookup fallback)
 //   invitations/{id}       — top-level invitations collection with live onSnapshot listener
-//   projects/{projectId}   — workspace project document updated atomically via writeBatch on accept
+//   projects/{projectId}   — workspace project document (owner publishes; invitees join on accept)
+//   projects/{projectId}/records/{kind}__{id} — shared project data (see projectSync.js)
 import {
   initializeFirestore,
   getFirestore,
@@ -20,6 +21,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js';
 import { getFirebaseAuth, waitForAuthReady } from './firebase.js';
 import { createFirestoreRest, toFields, toValue } from './firestoreRest.js';
+import { buildPublishWrites, buildRecordWrites } from './projectSync.js';
 
 const POLL_MS = 10000;
 
@@ -75,6 +77,18 @@ function rest() {
 // listener delivers a server-confirmed snapshot, and resumes if it drops back
 // to cached data (i.e. the connection was lost).
 function watchInvitations(field, value, onChange, onError) {
+  return watchLive(
+    () => query(collection(db(), 'invitations'), where(field, '==', value)),
+    () => rest().where('invitations', { [field]: value }),
+    onChange,
+    onError
+  );
+}
+
+// retryOnError: keep polling after a failed REST read (used where errors are
+// transient, e.g. rules or membership not visible yet). Invitations stop
+// instead, because subscribeInbox starts a fallback watcher on error.
+function watchLive(makeQuery, fetchRest, onChange, onError, { retryOnError = false } = {}) {
   let stopped = false;
   let live = false;
   let timer = null;
@@ -83,18 +97,18 @@ function watchInvitations(field, value, onChange, onError) {
     timer = null;
     if (stopped || live) return;
     try {
-      const results = await rest().where('invitations', { [field]: value });
-      onChange(results);
+      const results = await fetchRest();
+      if (!stopped && !live) onChange(results);
     } catch (err) {
       onError?.(err);
-      return;
+      if (!retryOnError) return;
     }
     if (!stopped && !live) timer = setTimeout(poll, POLL_MS);
   };
 
   let unsubscribeLive = () => {};
   try {
-    const q = query(collection(db(), 'invitations'), where(field, '==', value));
+    const q = makeQuery();
     unsubscribeLive = onSnapshot(
       q,
       { includeMetadataChanges: true },
@@ -106,7 +120,7 @@ function watchInvitations(field, value, onChange, onError) {
         live = true;
         clearTimeout(timer);
         timer = null;
-        onChange(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+        onChange(snap.docs.map(d => ({ ...d.data(), id: d.id })));
       },
       () => { live = false; if (!timer && !stopped) poll(); }
     );
@@ -186,38 +200,49 @@ export function useRealtimeInvites(currentUser, callbacks = {}) {
 export function useRealtimeProjects(currentUser, onProjectsUpdate, onError) {
   if (!currentUser?.email) return () => {};
   const uid = currentUser.uid || currentUser.id;
-  let unsub = () => {};
-
-  try {
-    const database = db();
-    // Filter on the server: security rules only allow queries that are
-    // constrained to the caller's own projects (rules are not filters).
-    const q = query(
-      collection(database, 'projects'),
+  // Filter on the server: security rules only allow queries that are
+  // constrained to the caller's own projects (rules are not filters).
+  // Owners are always in memberIds, so the REST fallback needs only that.
+  return watchLive(
+    () => query(
+      collection(db(), 'projects'),
       or(
         where('memberIds', 'array-contains', uid),
         where('createdBy', '==', uid)
       )
-    );
-    unsub = onSnapshot(
-      q,
-      (snap) => {
-        const projects = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        if (onProjectsUpdate) onProjectsUpdate(projects);
-      },
-      (err) => {
-        console.error('[useRealtimeProjects] Projects listener error:', err);
-        if (onError) onError(err);
-      }
-    );
-  } catch (e) {
-    console.warn('[useRealtimeProjects] Fallback:', e);
-  }
-
-  return () => {
-    try { unsub(); } catch {}
-  };
+    ),
+    () => rest().arrayContains('projects', 'memberIds', uid),
+    (projects) => onProjectsUpdate?.(projects),
+    (err) => onError?.(err),
+    { retryOnError: true }
+  );
 }
+
+// Cloud side of projectSync.js. All writes go over REST (the SDK's writes can
+// hang on networks that block its connection); reads use a live listener
+// with REST polling as the fallback.
+export const projectSyncTransport = {
+  async publishProject(projectId, payload) {
+    const r = rest();
+    await r.commit(buildPublishWrites(r, projectId, payload));
+  },
+
+  async commitRecords(projectId, changes) {
+    const r = rest();
+    await r.commit(buildRecordWrites(r, projectId, auth().currentUser?.uid || '', changes));
+  },
+
+  watchRecords(projectId, onDocs, onError) {
+    const map = docs => docs.map(d => ({ id: d.id, kind: d.kind, data: d.data }));
+    return watchLive(
+      () => collection(db(), 'projects', projectId, 'records'),
+      async () => map(await rest().list(`projects/${projectId}/records`)),
+      onDocs,
+      onError,
+      { retryOnError: true }
+    );
+  }
+};
 
 export const firestoreBackend = {
   remote: true,
@@ -461,6 +486,8 @@ export const firestoreBackend = {
   useRealtimeProjects(currentUser, onProjectsUpdate, onError) {
     return useRealtimeProjects(currentUser, onProjectsUpdate, onError);
   },
+
+  projectSyncTransport,
 
   subscribeInbox(email, onChange, onError) {
     const cleanEmail = (email || '').toLowerCase().trim();

@@ -16,6 +16,7 @@ export function toValue(v) {
   if (v === null || v === undefined) return { nullValue: null };
   if (typeof v === 'boolean') return { booleanValue: v };
   if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(toValue) } };
   // Plain objects (e.g. a project member entry) are stored as Firestore maps.
   if (typeof v === 'object' && !Array.isArray(v)) return { mapValue: { fields: toFields(v) } };
   return { stringValue: String(v) };
@@ -27,6 +28,8 @@ export function fromValue(v = {}) {
   if ('doubleValue' in v) return v.doubleValue;
   if ('booleanValue' in v) return v.booleanValue;
   if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(fromValue);
+  if ('mapValue' in v) return Object.fromEntries(Object.entries(v.mapValue.fields || {}).map(([k, x]) => [k, fromValue(x)]));
   return null;
 }
 
@@ -101,6 +104,27 @@ export function createFirestoreRest({ projectId, getToken, fetchImpl = (...args)
         body: { structuredQuery: { from: [{ collectionId: collection }], where: whereClause } }
       });
       return (rows || []).filter(r => r.document).map(r => fromDocument(r.document));
+    },
+
+    // Single array-contains query, e.g. projects whose memberIds contain a uid.
+    async arrayContains(collection, field, value) {
+      const rows = await request(':runQuery', {
+        method: 'POST',
+        body: { structuredQuery: { from: [{ collectionId: collection }], where: { fieldFilter: { field: { fieldPath: field }, op: 'ARRAY_CONTAINS', value: toValue(value) } } } }
+      });
+      return (rows || []).filter(r => r.document).map(r => ({ ...fromDocument(r.document), id: r.document.name.split('/').pop() }));
+    },
+
+    // Every document of a (sub)collection, e.g. list('projects/p1/records').
+    async list(collectionPath) {
+      const docs = [];
+      let pageToken = '';
+      do {
+        const json = await request(`/${collectionPath}?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`);
+        (json?.documents || []).forEach(d => docs.push({ ...fromDocument(d), id: d.name.split('/').pop() }));
+        pageToken = json?.nextPageToken || '';
+      } while (pageToken);
+      return docs;
     },
 
     // Full resource name of a document, as :commit writes require.

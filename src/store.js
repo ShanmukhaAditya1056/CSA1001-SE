@@ -12,6 +12,9 @@ import {
 const STORE_KEY = 'devtrack_store';
 const VALID_ROLES = ROLES;
 
+// Project data shared with teammates through the cloud (see projectSync.js).
+export const SYNC_KINDS = ['requirements', 'requirementHistory', 'sprints', 'tasks', 'testCases', 'testRuns', 'bugs', 'releases'];
+
 function generateId() {
   return crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now() + '-' + Math.random().toString(36).slice(2, 9);
 }
@@ -48,7 +51,7 @@ function isRegisteredUser(data, user) {
 
 // Default clean data structure (Real-time Firebase users only)
 function getDefaultData() {
-  const projectId = 'proj-001';
+  const projectId = generateId();
 
   return {
     currentUser: null,
@@ -527,11 +530,20 @@ class Store {
         name: remoteProj.name || 'Workspace Project',
         key: remoteProj.key || 'PROJ',
         description: remoteProj.description || '',
-        createdBy: remoteProj.createdBy || (data.currentUser ? data.currentUser.id : ''),
+        createdBy: remoteProj.createdBy || '',
         createdAt: remoteProj.createdAt || now(),
         updatedAt: now()
       };
       data.projects.push(p);
+    }
+    const myId = data.currentUser?.id;
+    // The owner's published copy is authoritative for everyone else.
+    const ownerPublished = remoteProj.createdBy && remoteProj.createdBy !== myId;
+    if (remoteProj.createdBy) p.createdBy = remoteProj.createdBy;
+    if (ownerPublished) {
+      ['name', 'key', 'description', 'startDate', 'endDate'].forEach(f => {
+        if (remoteProj[f] !== undefined && remoteProj[f] !== null) p[f] = remoteProj[f];
+      });
     }
     // Sync members if provided
     if (remoteProj.members && typeof remoteProj.members === 'object') {
@@ -551,10 +563,78 @@ class Store {
             addedVia: 'sync',
             addedAt: now()
           });
+        } else if (ownerPublished && VALID_ROLES.includes(m.role)) {
+          const local = data.members.find(mem => mem.projectId === remoteProj.id && (mem.userId === uid || normalizeEmail(mem.userEmail) === email));
+          local.role = m.role;
+          if (uid) local.userId = uid;
         }
       });
+      // Members the owner removed disappear for everyone.
+      if (ownerPublished && Array.isArray(remoteProj.memberIds)) {
+        const keep = new Set([...remoteProj.memberIds, remoteProj.createdBy]);
+        data.members = data.members.filter(mem => mem.projectId !== remoteProj.id || !mem.userId || keep.has(mem.userId));
+      }
     }
     this._save();
+  }
+
+  // ===== CLOUD SYNC SUPPORT =====
+  // Every shared record of a project, as { kind, id, record }.
+  getSyncRecords(projectId) {
+    const data = this._load();
+    const reqIds = new Set((data.requirements || []).filter(r => r.projectId === projectId).map(r => r.id));
+    const out = [];
+    SYNC_KINDS.forEach(kind => {
+      (data[kind] || []).forEach(record => {
+        const belongs = kind === 'requirementHistory' ? reqIds.has(record.requirementId) : record.projectId === projectId;
+        if (belongs && record.id) out.push({ kind, id: record.id, record });
+      });
+    });
+    return out;
+  }
+
+  // Applies teammates' changes: upserts [{ kind, record }], deletes [{ kind, id }].
+  applyRemoteRecords(projectId, { upserts = [], deletes = [] }) {
+    if (!upserts.length && !deletes.length) return;
+    const data = this._load();
+    upserts.forEach(({ kind, record }) => {
+      if (!SYNC_KINDS.includes(kind) || !record?.id) return;
+      if (!data[kind]) data[kind] = [];
+      // Records can only land in the project they were read from.
+      const rec = kind === 'requirementHistory' ? record : { ...record, projectId };
+      const idx = data[kind].findIndex(r => r.id === rec.id);
+      if (idx === -1) data[kind].push(rec); else data[kind][idx] = rec;
+    });
+    deletes.forEach(({ kind, id }) => {
+      if (data[kind]) data[kind] = data[kind].filter(r => r.id !== id);
+    });
+    this._save();
+  }
+
+  // Moves a project (and everything in it) to a new id.
+  remapProjectId(oldId, newId) {
+    const data = this._load();
+    const project = data.projects.find(p => p.id === oldId);
+    if (!project || data.projects.some(p => p.id === newId)) return false;
+    project.id = newId;
+    [...SYNC_KINDS, 'members', 'invitations'].forEach(kind => {
+      (data[kind] || []).forEach(r => { if (r.projectId === oldId) r.projectId = newId; });
+    });
+    if (data.activeProjectId === oldId) data.activeProjectId = newId;
+    const prefs = typeof localStorage !== 'undefined' && localStorage.getItem(`devtrack_team_prefs_${oldId}`);
+    if (prefs) localStorage.setItem(`devtrack_team_prefs_${newId}`, prefs);
+    this._save();
+    return true;
+  }
+
+  // Records the owner of a project that has none yet (e.g. the default project).
+  claimProjectOwnership(projectId, userId) {
+    const data = this._load();
+    const project = data.projects.find(p => p.id === projectId);
+    if (!project || (project.createdBy && project.createdBy !== 'system')) return false;
+    project.createdBy = userId;
+    this._save();
+    return true;
   }
 
   createProject({ name, key, description, startDate, endDate }) {

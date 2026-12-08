@@ -74,8 +74,24 @@ service cloud.firestore {
         && (inv.get('invitedEmail', '') == myEmail() || inv.get('inviteeEmail', '') == myEmail());
     }
 
+    function isProjectOwner() {
+      return resource.data.get('createdBy', null) == request.auth.uid;
+    }
+
+    // Older documents were created by an invitee joining before the owner ever
+    // published the project, so they have no createdBy. The owner can claim
+    // such a document by pointing at an invitation they sent for it.
+    function claimingViaInvite(projectId) {
+      let inv = get(/databases/$(database)/documents/invitations/$(request.resource.data.get('claimedViaInvite', 'none'))).data;
+      return resource.data.get('createdBy', null) in [null, '']
+        && request.resource.data.get('createdBy', null) == request.auth.uid
+        && inv.projectId == projectId
+        && (inv.get('senderId', '') == request.auth.uid || inv.get('inviterId', '') == request.auth.uid);
+    }
+
     // Readable only by the creator and members listed in memberIds.
     // Queries must filter on memberIds / createdBy or they are rejected.
+    // Only the owner manages membership; other members cannot touch it.
     match /projects/{projectId} {
       allow read: if signedIn() && isProjectMember();
       allow create: if signedIn() && (
@@ -84,10 +100,41 @@ service cloud.firestore {
         || (onlyAddsSelf() && joiningViaInvite(projectId))
       );
       allow update: if signedIn() && (
-        isProjectMember()
+        isProjectOwner()
+        || (isProjectMember() && !changedKeys().hasAny(['createdBy', 'members', 'memberIds']))
         || (onlyAddsSelf() && joiningViaInvite(projectId))
+        || claimingViaInvite(projectId)
       );
       allow delete: if false;
+    }
+
+    // ------------------------------------------------------ project records
+    // Shared project data (requirements, tasks, tests, bugs, releases...).
+    // Members read everything; everyone except Viewers can write.
+    function projectDoc(projectId) {
+      return get(/databases/$(database)/documents/projects/$(projectId)).data;
+    }
+
+    function canReadProject(projectId) {
+      let p = projectDoc(projectId);
+      return request.auth.uid in p.get('memberIds', []) || p.get('createdBy', null) == request.auth.uid;
+    }
+
+    function canWriteProject(projectId) {
+      let p = projectDoc(projectId);
+      return p.get('createdBy', null) == request.auth.uid
+        || (request.auth.uid in p.get('memberIds', [])
+          && p.get('members', {}).get(request.auth.uid, {}).get('role', 'Viewer') != 'Viewer');
+    }
+
+    match /projects/{projectId}/records/{recordId} {
+      allow read: if signedIn() && canReadProject(projectId);
+      allow create, update: if signedIn() && canWriteProject(projectId)
+        && request.resource.data.keys().hasOnly(['kind', 'id', 'data', 'updatedBy', 'updatedAt'])
+        && request.resource.data.data is string
+        && recordId == request.resource.data.kind + '__' + request.resource.data.id
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow delete: if signedIn() && canWriteProject(projectId);
     }
 
     // ---------------------------------------------------------- invitations

@@ -21,7 +21,7 @@ import { renderSeTools } from './pages/seTools.js';
 import { toggleTheme, themeToggleState } from './theme.js';
 import { openMemberProfile } from './pages/memberProfile.js';
 import { teamCollab } from './collab.js';
-import { startInvitationSync, stopInvitationSync, respondToInvitation, describeDirectoryError, useRealtimeInvites, useRealtimeProjects } from './directory.js';
+import { startInvitationSync, stopInvitationSync, respondToInvitation, describeDirectoryError, useRealtimeInvites, useRealtimeProjects, startProjectSync } from './directory.js';
 
 
 const app = document.getElementById('app');
@@ -528,6 +528,23 @@ store.subscribe(updateProjectSwitcherDropdown);
 let realtimeInvitesUnsub = null;
 let realtimeProjectsUnsub = null;
 let realtimeListenersKey = null;
+let projectSync = null;
+let remoteRefreshTimer = null;
+
+// A teammate changed the open project: re-render, but never while the user is
+// in a dialog or typing (that would throw away their input). Retry shortly.
+function refreshAfterRemoteChange(projectId) {
+  if (projectId !== store.getActiveProjectId()) return;
+  clearTimeout(remoteRefreshTimer);
+  const modal = document.getElementById('app-modal');
+  const modalOpen = modal && !modal.classList.contains('hidden');
+  const typing = document.activeElement?.matches?.('input, textarea, select, [contenteditable="true"]');
+  if (modalOpen || typing) {
+    remoteRefreshTimer = setTimeout(() => refreshAfterRemoteChange(projectId), 1500);
+    return;
+  }
+  window.dispatchEvent(new Event('devtrack:store-sync'));
+}
 
 // route() calls this on every navigation, so it must be idempotent: keep the
 // existing listeners while the same user is signed in instead of tearing them
@@ -563,10 +580,14 @@ export function mountRealtimeListeners(user) {
 
   // Mount useRealtimeProjects listener:
   // query on projects so newly joined project appears in dropdown immediately without reload
+  projectSync = startProjectSync(user, { onRemoteChange: refreshAfterRemoteChange });
   realtimeProjectsUnsub = useRealtimeProjects(user, (projects) => {
-    projects.forEach(p => {
+    // proj-001 was the default id in every browser; that cloud document is not trustworthy.
+    const shared = projects.filter(p => p.id !== 'proj-001');
+    shared.forEach(p => {
       store.syncRemoteProject?.(p);
     });
+    projectSync?.setRemoteProjects(shared.map(p => p.id));
     updateProjectSwitcherDropdown();
   }, (err) => {
     console.error('[useRealtimeProjects] Projects listener error:', err);
@@ -583,6 +604,11 @@ export function unmountRealtimeListeners() {
     try { realtimeProjectsUnsub(); } catch {}
     realtimeProjectsUnsub = null;
   }
+  if (projectSync) {
+    projectSync.stop();
+    projectSync = null;
+  }
+  clearTimeout(remoteRefreshTimer);
 }
 
 // Real-Time Team Presence & Activity Stream Handlers
