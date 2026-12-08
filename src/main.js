@@ -87,10 +87,6 @@ function renderShell(contentRenderer) {
             </div>
             <span class="font-geist text-headline-sm font-bold text-text-primary tracking-tight">DevTrack</span>
           </a>
-          <div class="flex items-center gap-1">
-            <span class="w-2 h-2 rounded-full bg-status-passed animate-pulse"></span>
-            <span class="font-jetbrains text-[10px] text-text-muted">v2.14</span>
-          </div>
         </div>
 
         <!-- Project Switcher Pill in Sidebar -->
@@ -186,17 +182,6 @@ function renderShell(contentRenderer) {
           </div>
         </div>
       </div>
-
-      <!-- Sidebar Bottom: System Ops Health -->
-      <div class="p-3 border-t border-border-subtle bg-surface-base/60 font-jetbrains">
-        <div class="flex items-center justify-between text-text-muted text-[11px] px-1">
-          <span>ENGINEERING-OPS</span>
-          <div class="flex items-center gap-1.5 text-status-passed">
-            <span class="w-1.5 h-1.5 rounded-full bg-status-passed"></span>
-            <span>SYNCED</span>
-          </div>
-        </div>
-      </div>
     </aside>
 
     <!-- Mobile Drawer Backdrop Overlay -->
@@ -211,11 +196,8 @@ function renderShell(contentRenderer) {
             <span class="material-symbols-outlined text-[20px]">menu</span>
           </button>
           <div class="flex items-center gap-1.5 font-jetbrains text-[11px] font-semibold tracking-wide text-text-muted truncate">
-            <span class="text-text-secondary">PROGRAM</span>
-            <span class="text-text-muted/60">/</span>
-            <span class="text-primary font-bold px-1.5 py-0.5 rounded bg-primary/10 border border-primary/20">${(project.key || 'DEV').toUpperCase()}-CORE</span>
-            <span class="text-text-muted/60">/</span>
-            <span class="text-text-primary hidden sm:inline">LIFECYCLE COCKPIT</span>
+            <span class="text-primary font-bold px-1.5 py-0.5 rounded bg-primary/10 border border-primary/20">${escapeHtml((project.key || 'DEV').toUpperCase())}</span>
+            <span class="text-text-primary hidden sm:inline truncate">${escapeHtml(project.name || '')}</span>
           </div>
         </div>
 
@@ -743,7 +725,6 @@ function openQuickSearchModal() {
         html += `
           <div class="p-2.5 rounded-lg bg-surface-base hover:bg-surface-panel cursor-pointer flex items-center justify-between border border-border-subtle transition-all" onclick="window.__closeModal(); window.location.hash='#/requirements'">
             <div class="flex items-center gap-2">
-              <span class="font-jetbrains text-[11px] text-primary font-bold">${r.id}</span>
               <span class="text-body-sm text-text-primary font-medium">${escapeHtml(r.title)}</span>
             </div>
             <span class="text-[10px] font-jetbrains text-text-muted">${r.priority}</span>
@@ -758,7 +739,6 @@ function openQuickSearchModal() {
         html += `
           <div class="p-2.5 rounded-lg bg-surface-base hover:bg-surface-panel cursor-pointer flex items-center justify-between border border-border-subtle transition-all" onclick="window.__closeModal(); window.location.hash='#/sprints'">
             <div class="flex items-center gap-2">
-              <span class="font-jetbrains text-[11px] text-secondary font-bold">${t.id}</span>
               <span class="text-body-sm text-text-primary font-medium">${escapeHtml(t.title)}</span>
             </div>
             <span class="text-[10px] font-jetbrains text-text-muted">${t.status}</span>
@@ -773,7 +753,6 @@ function openQuickSearchModal() {
         html += `
           <div class="p-2.5 rounded-lg bg-surface-base hover:bg-surface-panel cursor-pointer flex items-center justify-between border border-border-subtle transition-all" onclick="window.__closeModal(); window.location.hash='#/bugs'">
             <div class="flex items-center gap-2">
-              <span class="font-jetbrains text-[11px] text-status-defect font-bold">${b.id}</span>
               <span class="text-body-sm text-text-primary font-medium">${escapeHtml(b.title)}</span>
             </div>
             <span class="text-[10px] font-jetbrains text-status-defect font-semibold">${b.severity}</span>
@@ -788,7 +767,6 @@ function openQuickSearchModal() {
         html += `
           <div class="p-2.5 rounded-lg bg-surface-base hover:bg-surface-panel cursor-pointer flex items-center justify-between border border-border-subtle transition-all" onclick="window.__closeModal(); window.location.hash='#/tests'">
             <div class="flex items-center gap-2">
-              <span class="font-jetbrains text-[11px] text-status-passed font-bold">${tc.id}</span>
               <span class="text-body-sm text-text-primary font-medium">${escapeHtml(tc.title)}</span>
             </div>
             <span class="text-[10px] font-jetbrains text-text-muted">${tc.status}</span>

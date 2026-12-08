@@ -79,7 +79,7 @@ export function renderTests(container) {
         <div class="flex items-center flex-wrap gap-2.5">
           <button id="add-tc-btn" class="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-surface-panel hover:bg-surface-elevated text-text-primary font-medium text-label-md border border-border-subtle transition-all cursor-pointer shadow-sm active:scale-95">
             <span class="material-symbols-outlined text-[18px]">post_add</span>
-            <span>+ New Test Case</span>
+            <span>New Test Case</span>
           </button>
           <button id="exec-run-btn" class="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary hover:bg-primary-fixed text-on-primary font-semibold text-label-md transition-all shadow-md shadow-primary/20 active:scale-95 cursor-pointer">
             <span class="material-symbols-outlined text-[18px]">play_circle</span>
@@ -183,7 +183,7 @@ export function renderTests(container) {
               <span class="text-[12px] text-text-muted font-jetbrains hidden sm:inline">Requirement:</span>
               <select id="tc-req-filter" class="bg-surface-base text-text-primary text-body-sm px-3 py-1.5 rounded-lg border border-border-subtle focus:border-primary outline-none cursor-pointer max-w-[180px] truncate">
                 <option value="ALL">All Requirements</option>
-                ${reqs.map(r => `<option value="${r.id}" ${currentReqFilter === r.id ? 'selected' : ''}>${escapeHtml(r.id)}: ${escapeHtml(r.title)}</option>`).join('')}
+                ${reqs.map(r => `<option value="${r.id}" ${currentReqFilter === r.id ? 'selected' : ''}>${escapeHtml(r.title)}</option>`).join('')}
               </select>
             </div>
 
@@ -223,7 +223,6 @@ export function renderTests(container) {
                     <div class="flex-1 min-w-0">
                       <!-- Meta chips -->
                       <div class="flex items-center flex-wrap gap-2.5 mb-2">
-                        <span class="font-jetbrains text-mono-md font-bold px-2 py-0.5 rounded bg-primary-container/20 text-primary">${escapeHtml(tc.id)}</span>
                         <span class="font-jetbrains text-[10px] px-2 py-0.5 rounded bg-surface-panel text-text-secondary border border-border-subtle font-semibold uppercase">${escapeHtml(tc.type || 'Manual')}</span>
                         ${latestRun ? statusChip(latestRun.result) : '<span class="font-jetbrains text-[11px] px-2 py-0.5 rounded bg-surface-elevated text-text-muted font-semibold">UNEXECUTED</span>'}
                         <span class="font-jetbrains text-[11px] text-text-muted">${runs.length} Runs Logged</span>
@@ -254,7 +253,7 @@ export function renderTests(container) {
                       ${req ? `
                         <div class="flex items-center gap-1.5 font-jetbrains text-[11px] text-secondary bg-secondary/10 px-2.5 py-1 rounded-md border border-secondary/20 inline-flex">
                           <span class="material-symbols-outlined text-[15px]">link</span>
-                          <span>Traces to Requirement <strong>${escapeHtml(req.id)}</strong>: ${escapeHtml(req.title)}</span>
+                          <span>Traces to Requirement: <strong>${escapeHtml(req.title)}</strong></span>
                         </div>
                       ` : `
                         <div class="text-[11px] text-text-muted font-jetbrains italic">
@@ -301,7 +300,6 @@ export function renderTests(container) {
                   </div>
                   <div>
                     <div class="flex items-center gap-2 mb-1">
-                      <span class="text-mono-md font-bold text-text-primary">${escapeHtml(run.testCaseId)}</span>
                       <span class="text-text-muted text-[12px]">${tc ? escapeHtml(tc.title) : 'Test Case'}</span>
                     </div>
                     ${run.notes ? `<p class="text-body-sm text-text-secondary font-inter mb-1.5">${escapeHtml(run.notes)}</p>` : ''}
@@ -550,7 +548,7 @@ export function openTestCaseModal(projectId, existingTc = null, onSaved = null) 
           <label class="block text-label-md font-medium text-text-secondary mb-1">Target Requirement Specification</label>
           <select id="tc-req" class="w-full bg-surface-base text-text-primary text-body-md px-3 py-2 rounded-lg border border-border-subtle focus:border-primary outline-none cursor-pointer">
             <option value="">None (Independent Suite)</option>
-            ${reqs.map(r => `<option value="${r.id}" ${existingTc?.requirementIds?.includes(r.id) ? 'selected' : ''}>${escapeHtml(r.id)}: ${escapeHtml(r.title)}</option>`).join('')}
+            ${reqs.map(r => `<option value="${r.id}" ${existingTc?.requirementIds?.includes(r.id) ? 'selected' : ''}>${escapeHtml(r.title)}</option>`).join('')}
           </select>
         </div>
 
@@ -580,7 +578,7 @@ export function openTestCaseModal(projectId, existingTc = null, onSaved = null) 
           <label class="block text-label-md font-medium text-text-primary">Dynamic Test Steps *</label>
           <button type="button" id="add-step-row-btn" class="flex items-center gap-1 text-[11px] font-jetbrains text-primary hover:underline cursor-pointer">
             <span class="material-symbols-outlined text-[16px]">add_circle</span>
-            <span>+ Add Step</span>
+            <span>Add Step</span>
           </button>
         </div>
         <div id="dynamic-steps-container" class="space-y-2.5">
@@ -610,7 +608,7 @@ export function openTestCaseModal(projectId, existingTc = null, onSaved = null) 
         </div>
       </div>
     </form>
-  `, { title: isEdit ? `Edit Test Case: ${existingTc.id}` : 'Create Manual Test Specification' });
+  `, { title: isEdit ? `Edit Test Case: ${escapeHtml(existingTc.title)}` : 'Create Manual Test Specification' });
 
   // Dynamic step row generator
   const stepsContainer = document.getElementById('dynamic-steps-container');
@@ -728,7 +726,7 @@ function openExecuteRunModal(projectId, preselectedTcId, onSaved) {
       <div>
         <label class="block text-label-md font-medium text-text-secondary mb-1">Select Test Case *</label>
         <select id="run-tcid" required class="w-full bg-surface-base text-text-primary text-body-md px-3 py-2 rounded-lg border border-border-subtle focus:border-primary outline-none cursor-pointer">
-          ${testCases.map(tc => `<option value="${tc.id}" ${tc.id === preselectedTcId ? 'selected' : ''}>${escapeHtml(tc.id)}: ${escapeHtml(tc.title)}</option>`).join('')}
+          ${testCases.map(tc => `<option value="${tc.id}" ${tc.id === preselectedTcId ? 'selected' : ''}>${escapeHtml(tc.title)}</option>`).join('')}
         </select>
       </div>
 

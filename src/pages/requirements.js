@@ -221,7 +221,6 @@ export function renderRequirements(container) {
 
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center flex-wrap gap-2 mb-1">
-                      <span class="font-jetbrains text-mono-md font-bold px-2 py-0.5 rounded bg-primary-container/20 text-primary text-[12px]">${escapeHtml(req.id)}</span>
                       ${priorityChip(req.priority)}
                       ${statusChip(req.status)}
                       <span class="font-jetbrains text-[11px] text-text-muted ml-auto sm:ml-0">Updated: ${formatDate(req.updatedAt)}</span>
@@ -858,7 +857,7 @@ export function openRequirementModal(projectId, existingReq = null, onSaved = nu
         </button>
       </div>
     </form>
-  `, { title: isEdit ? `Edit Requirement: ${existingReq.id}` : 'Create New Requirement' });
+  `, { title: isEdit ? `Edit Requirement: ${escapeHtml(existingReq.title)}` : 'Create New Requirement' });
 
   document.getElementById('req-modal-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -889,7 +888,6 @@ function openRequirementHistoryModal(reqId) {
     <div class="space-y-4">
       <div class="p-3 bg-surface-panel/60 rounded-xl border border-border-subtle mb-4">
         <div class="flex items-center gap-2 mb-1">
-          <span class="font-jetbrains text-mono-md font-bold text-primary">${req.id}</span>
           ${priorityChip(req.priority)}
           ${statusChip(req.status)}
         </div>

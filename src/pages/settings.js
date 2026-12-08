@@ -58,7 +58,7 @@ export function renderSettings(container) {
     rawEvents.push({
       category: 'QA',
       type: 'TEST_RUN',
-      title: `QA Test Executed: ${tr.testCaseId}`,
+      title: `QA Test Executed: ${escapeHtml(store.getTestCase(tr.testCaseId)?.title || 'Test case')}`,
       details: `Outcome: ${tr.result} ${tr.notes ? `— "${tr.notes}"` : ''}`,
       author: author.name,
       timestamp: tr.executedAt,
@@ -72,7 +72,7 @@ export function renderSettings(container) {
     rawEvents.push({
       category: 'DEFECTS',
       type: 'BUG_LOGGED',
-      title: `Defect Logged: ${b.id} (${b.severity})`,
+      title: `Defect Logged (${b.severity})`,
       details: `${b.title} • Status: ${b.status}`,
       author: author.name,
       timestamp: b.createdAt,
@@ -322,7 +322,7 @@ export function renderSettings(container) {
           </div>
           <button id="add-webhook-btn" class="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-primary hover:bg-primary-fixed text-on-primary font-semibold text-body-xs transition-all shadow-sm cursor-pointer active:scale-95 self-start sm:self-center">
             <span class="material-symbols-outlined text-[16px]">add_link</span>
-            <span>+ Register Webhook Endpoint</span>
+            <span>Register Webhook Endpoint</span>
           </button>
         </div>
 

@@ -75,7 +75,7 @@ export function renderBugs(container) {
         <div class="flex items-center gap-3">
           <button id="add-bug-btn" class="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-status-defect hover:brightness-110 text-on-error font-semibold text-label-md transition-all shadow-md shadow-status-defect/20 active:scale-95 cursor-pointer">
             <span class="material-symbols-outlined text-[20px]">bug_report</span>
-            <span>+ Log Defect</span>
+            <span>Log Defect</span>
           </button>
         </div>
       </div>
@@ -204,7 +204,6 @@ export function renderBugs(container) {
                 <div class="flex-1 min-w-0">
                   <!-- Meta chips: ID, Severity, Priority, Status, Environment, OS -->
                   <div class="flex items-center flex-wrap gap-2 mb-2">
-                    <span class="font-jetbrains text-mono-md font-bold px-2 py-0.5 rounded bg-status-defect-surface text-status-defect border border-status-defect/30">${escapeHtml(bug.id)}</span>
                     ${severityChip(bug.severity)}
                     ${priorityChip(bug.priority)}
                     ${statusChip(bug.status)}
@@ -259,7 +258,7 @@ export function renderBugs(container) {
                     ${req ? `
                       <span class="flex items-center gap-1 text-primary bg-primary/10 px-2 py-0.5 rounded border border-primary/20">
                         <span class="material-symbols-outlined text-[14px]">rule</span>
-                        <span>Requirement: ${escapeHtml(req.id)}</span>
+                        <span>Requirement: ${escapeHtml(req.title.slice(0, 25))}</span>
                       </span>
                     ` : ''}
 
@@ -273,7 +272,7 @@ export function renderBugs(container) {
                     ${bug.relatedTestRunId ? `
                       <span class="flex items-center gap-1 text-status-defect bg-status-defect-surface px-2 py-0.5 rounded border border-status-defect/30">
                         <span class="material-symbols-outlined text-[14px]">verified</span>
-                        <span>Failed Run: ${escapeHtml(bug.relatedTestRunId)}</span>
+                        <span>Failed Run: ${escapeHtml((store.getTestCase(run?.testCaseId)?.title || formatDate(run?.executedAt)).slice(0, 25))}</span>
                       </span>
                     ` : ''}
 
@@ -477,7 +476,7 @@ export function openDefectModal(projectId, existingBug = null, onSaved = null) {
           <label class="block text-label-md font-medium text-text-secondary mb-1">Linked Requirement</label>
           <select id="mbug-req" class="w-full bg-surface-base text-text-primary text-body-sm px-2.5 py-2 rounded-lg border border-border-subtle focus:border-primary outline-none cursor-pointer">
             <option value="">None</option>
-            ${reqs.map(r => `<option value="${r.id}" ${existingBug?.relatedRequirementId === r.id ? 'selected' : ''}>${escapeHtml(r.id)}: ${escapeHtml(r.title)}</option>`).join('')}
+            ${reqs.map(r => `<option value="${r.id}" ${existingBug?.relatedRequirementId === r.id ? 'selected' : ''}>${escapeHtml(r.title)}</option>`).join('')}
           </select>
         </div>
 
@@ -485,7 +484,7 @@ export function openDefectModal(projectId, existingBug = null, onSaved = null) {
           <label class="block text-label-md font-medium text-text-secondary mb-1">Linked Test Run</label>
           <select id="mbug-run" class="w-full bg-surface-base text-text-primary text-body-sm px-2.5 py-2 rounded-lg border border-border-subtle focus:border-primary outline-none cursor-pointer">
             <option value="">None</option>
-            ${testRuns.map(tr => `<option value="${tr.id}" ${existingBug?.relatedTestRunId === tr.id ? 'selected' : ''}>${escapeHtml(tr.id)} (${tr.result})</option>`).join('')}
+            ${testRuns.map(tr => `<option value="${tr.id}" ${existingBug?.relatedTestRunId === tr.id ? 'selected' : ''}>${escapeHtml(store.getTestCase(tr.testCaseId)?.title || 'Test run')} (${tr.result}, ${formatDate(tr.executedAt)})</option>`).join('')}
           </select>
         </div>
 
@@ -493,7 +492,7 @@ export function openDefectModal(projectId, existingBug = null, onSaved = null) {
           <label class="block text-label-md font-medium text-text-secondary mb-1">Linked Sprint Task</label>
           <select id="mbug-task" class="w-full bg-surface-base text-text-primary text-body-sm px-2.5 py-2 rounded-lg border border-border-subtle focus:border-primary outline-none cursor-pointer">
             <option value="">None</option>
-            ${tasks.map(t => `<option value="${t.id}" ${existingBug?.relatedTaskId === t.id ? 'selected' : ''}>${escapeHtml(t.id)}: ${escapeHtml(t.title)}</option>`).join('')}
+            ${tasks.map(t => `<option value="${t.id}" ${existingBug?.relatedTaskId === t.id ? 'selected' : ''}>${escapeHtml(t.title)}</option>`).join('')}
           </select>
         </div>
       </div>
@@ -543,7 +542,7 @@ export function openDefectModal(projectId, existingBug = null, onSaved = null) {
         </button>
       </div>
     </form>
-  `, { title: isEdit ? `Edit Defect: ${existingBug.id}` : 'Log Lifecycle Defect' });
+  `, { title: isEdit ? `Edit Defect: ${escapeHtml(existingBug.title)}` : 'Log Lifecycle Defect' });
 
   // Screenshot handling
   const dropzone = document.getElementById('bug-screenshot-dropzone');

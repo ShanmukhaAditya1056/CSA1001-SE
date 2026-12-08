@@ -43,7 +43,7 @@ export function renderTeam(container) {
           ${isOwner ? `
             <button id="add-member-btn" class="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-primary hover:bg-primary-fixed text-on-primary font-semibold text-body-md transition-all shadow-md shadow-primary/20 active:scale-95 cursor-pointer">
               <span class="material-symbols-outlined text-[20px]">person_add</span>
-              <span>+ Invite Member</span>
+              <span>Invite Member</span>
             </button>
           ` : `
             <div class="flex items-center gap-2 px-3 py-2 rounded-lg bg-surface-panel border border-border-subtle text-text-muted text-body-sm font-jetbrains" title="Only Project Owners can invite new team members">
@@ -511,6 +511,21 @@ export function renderTeam(container) {
   // Add Member / Invite trigger
   container.querySelector('#add-member-btn')?.addEventListener('click', () => {
     openAddMemberModal(project.id, () => renderTeam(container));
+  });
+
+  // Save team working preferences (owner only)
+  container.querySelector('#save-team-prefs-btn')?.addEventListener('click', () => {
+    const val = (id) => container.querySelector(`#${id}`);
+    saveTeamPreferences(project.id, {
+      sprintDurationWeeks: parseInt(val('pref-sprint-duration').value, 10),
+      estimationScale: val('pref-estimation-scale').value,
+      wipEnforcement: val('pref-wip-enforcement').value,
+      autoAssignOnProgress: val('pref-auto-assign').checked,
+      requireRequirementLink: val('pref-require-req').checked,
+      strictReleaseGate: val('pref-strict-release').checked,
+      toastOnTeamActivity: val('pref-toast-activity').checked
+    });
+    showToast('Team preferences saved.', 'success');
   });
 }
 

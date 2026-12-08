@@ -98,9 +98,9 @@ export function renderDashboard(container) {
       <div class="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6">
         <div>
           <div class="flex items-center gap-2 font-jetbrains text-mono-md text-text-muted mb-1">
-            <span>PROGRAM / ${escapeHtml(project.key)}-CORE</span>
+            <span>${escapeHtml(project.key)}</span>
             <span>/</span>
-            <span class="text-secondary font-medium">LIFECYCLE COCKPIT</span>
+            <span class="text-secondary font-medium">DASHBOARD</span>
             <span class="px-2 py-0.5 rounded-full ${hasTraceFailure ? 'bg-status-defect-surface text-status-defect' : (hasQaData ? 'bg-status-passed-surface text-status-passed' : 'bg-surface-elevated text-text-muted')} font-semibold ml-2">
               ${hasTraceFailure ? 'ACTIVE DEFECT IN CHAIN' : (hasQaData ? 'AUDIT VERIFIED' : 'AWAITING QA EVIDENCE')}
             </span>
@@ -359,7 +359,6 @@ export function renderDashboard(container) {
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-2 mb-1">
                       ${severityChip(bug.severity)}
-                      <span class="font-jetbrains text-mono-md text-text-muted">${escapeHtml(bug.id)}</span>
                       ${statusChip(bug.status)}
                     </div>
                     <h4 class="font-inter text-body-md text-text-primary font-medium truncate">${escapeHtml(bug.title)}</h4>
@@ -452,7 +451,7 @@ function renderMetricCards(data, order = DEFAULT_METRIC_ORDER) {
         ${totalReqs === 0 ? `
           <button type="button" onclick="event.stopPropagation(); window.__dashOpenNewReq ? window.__dashOpenNewReq() : (window.location.hash='#/requirements')" class="mt-2.5 w-full py-1.5 px-2.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 text-[11px] font-jetbrains font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
             <span class="material-symbols-outlined text-[14px]">add</span>
-            <span>+ Add Requirement</span>
+            <span>Add Requirement</span>
           </button>
         ` : ''}
       </div>
@@ -483,7 +482,7 @@ function renderMetricCards(data, order = DEFAULT_METRIC_ORDER) {
         ${sprintTasks.length === 0 ? `
           <button type="button" onclick="event.stopPropagation(); window.__dashOpenNewTask ? window.__dashOpenNewTask() : (window.location.hash='#/sprints')" class="mt-2.5 w-full py-1.5 px-2.5 rounded-lg bg-secondary/10 hover:bg-secondary/20 text-secondary border border-secondary/25 text-[11px] font-jetbrains font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
             <span class="material-symbols-outlined text-[14px]">add</span>
-            <span>+ Plan Sprint Task</span>
+            <span>Plan Sprint Task</span>
           </button>
         ` : ''}
       </div>
@@ -533,7 +532,7 @@ function renderMetricCards(data, order = DEFAULT_METRIC_ORDER) {
         ${(!hasQaData || totalRuns === 0) ? `
           <button type="button" onclick="event.stopPropagation(); window.__dashOpenNewTestRun ? window.__dashOpenNewTestRun() : (window.location.hash='#/tests')" class="mt-2.5 w-full py-1.5 px-2.5 rounded-lg bg-status-passed/10 hover:bg-status-passed/20 text-status-passed border border-status-passed/25 text-[11px] font-jetbrains font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
             <span class="material-symbols-outlined text-[14px]">add</span>
-            <span>+ Log QA Run</span>
+            <span>Log QA Run</span>
           </button>
         ` : ''}
       </div>
@@ -568,7 +567,7 @@ function renderMetricCards(data, order = DEFAULT_METRIC_ORDER) {
         ${openBugs.length === 0 ? `
           <button type="button" onclick="event.stopPropagation(); window.__dashOpenNewDefect ? window.__dashOpenNewDefect() : (window.location.hash='#/bugs')" class="mt-2.5 w-full py-1.5 px-2.5 rounded-lg bg-status-defect/10 hover:bg-status-defect/20 text-status-defect border border-status-defect/25 text-[11px] font-jetbrains font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
             <span class="material-symbols-outlined text-[14px]">add</span>
-            <span>+ Log Defect</span>
+            <span>Log Defect</span>
           </button>
         ` : ''}
       </div>
@@ -599,7 +598,7 @@ function renderMetricCards(data, order = DEFAULT_METRIC_ORDER) {
         ${!targetRelease ? `
           <button type="button" onclick="event.stopPropagation(); window.__dashOpenNewRelease ? window.__dashOpenNewRelease() : (window.location.hash='#/releases')" class="mt-2.5 w-full py-1.5 px-2.5 rounded-lg bg-status-release/10 hover:bg-status-release/20 text-status-release border border-status-release/25 text-[11px] font-jetbrains font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
             <span class="material-symbols-outlined text-[14px]">add</span>
-            <span>+ Schedule Release</span>
+            <span>Schedule Release</span>
           </button>
         ` : ''}
       </div>
@@ -674,20 +673,24 @@ function initInteractiveDag(container, project, data) {
 
   // Calculate directed edges
   tasks.forEach(t => {
-    if (t.requirementId && nodePositions.has(`req-${t.requirementId}`)) {
-      edges.push({ from: `req-${t.requirementId}`, to: `task-${t.id}`, type: 'normal' });
-    }
+    (t.requirementIds || []).forEach(reqId => {
+      if (nodePositions.has(`req-${reqId}`)) {
+        edges.push({ from: `req-${reqId}`, to: `task-${t.id}`, type: 'normal' });
+      }
+    });
   });
 
   testRuns.forEach(tr => {
     const tc = testCases.find(c => c.id === tr.testCaseId);
-    if (tc && tc.requirementId && nodePositions.has(`req-${tc.requirementId}`)) {
-      edges.push({
-        from: `req-${tc.requirementId}`,
-        to: `test-${tr.id}`,
-        type: tr.result === 'Failed' ? 'defect' : 'normal'
-      });
-    }
+    (tc?.requirementIds || []).forEach(reqId => {
+      if (nodePositions.has(`req-${reqId}`)) {
+        edges.push({
+          from: `req-${reqId}`,
+          to: `test-${tr.id}`,
+          type: tr.result === 'Failed' ? 'defect' : 'normal'
+        });
+      }
+    });
   });
 
   bugs.forEach(b => {
@@ -745,22 +748,22 @@ function initInteractiveDag(container, project, data) {
       card.style.top = `${pos.y}px`;
 
       let badgeHtml = '';
-      let titleHtml = escapeHtml(pos.item.title || pos.item.name || id);
+      let titleHtml = escapeHtml(pos.item.title || pos.item.name || store.getTestCase(pos.item.testCaseId)?.title || 'Test run');
       let subHtml = '';
 
       if (pos.tier === 'req') {
-        badgeHtml = `<span class="font-jetbrains text-[10px] font-bold px-1.5 py-0.5 rounded bg-primary-container/20 text-primary">${escapeHtml(pos.item.key || pos.item.id)}</span>`;
+        badgeHtml = `<span class="font-jetbrains text-[10px] font-bold px-1.5 py-0.5 rounded bg-primary-container/20 text-primary">REQ</span>`;
         subHtml = `<span class="text-[11px] font-jetbrains ${pos.item.priority === 'Must' ? 'text-status-defect font-bold' : 'text-secondary'}">${pos.item.priority}</span>`;
       } else if (pos.tier === 'task') {
-        badgeHtml = `<span class="font-jetbrains text-[10px] font-bold px-1.5 py-0.5 rounded bg-secondary/15 text-secondary">${escapeHtml(pos.item.key || pos.item.id)}</span>`;
+        badgeHtml = `<span class="font-jetbrains text-[10px] font-bold px-1.5 py-0.5 rounded bg-secondary/15 text-secondary">TASK</span>`;
         subHtml = `<span class="text-[11px] font-jetbrains text-text-muted">${pos.item.estimate || 3} pts • ${escapeHtml(pos.item.status)}</span>`;
       } else if (pos.tier === 'test') {
         const isRun = Boolean(pos.item.result);
         badgeHtml = `<span class="font-jetbrains text-[10px] font-bold px-1.5 py-0.5 rounded ${pos.item.result === 'Passed' ? 'bg-status-passed-surface text-status-passed' : 'bg-status-defect-surface text-status-defect'}">${isRun ? pos.item.result.toUpperCase() : 'TEST'}</span>`;
-        subHtml = `<span class="text-[11px] font-jetbrains text-text-muted">${escapeHtml(pos.item.id)}</span>`;
+        subHtml = `<span class="text-[11px] font-jetbrains text-text-muted">${formatDate(pos.item.executedAt || pos.item.createdAt)}</span>`;
       } else if (pos.tier === 'bug') {
         badgeHtml = `<span class="font-jetbrains text-[10px] font-bold px-1.5 py-0.5 rounded bg-status-defect-surface text-status-defect">${escapeHtml(pos.item.severity)}</span>`;
-        subHtml = `<span class="text-[11px] font-jetbrains text-text-muted">${escapeHtml(pos.item.id)} • ${escapeHtml(pos.item.status)}</span>`;
+        subHtml = `<span class="text-[11px] font-jetbrains text-text-muted">${escapeHtml(pos.item.status)}</span>`;
       } else if (pos.tier === 'release') {
         badgeHtml = `<span class="font-jetbrains text-[10px] font-bold px-1.5 py-0.5 rounded bg-status-release-surface text-status-release">RELEASE</span>`;
         subHtml = `<span class="text-[11px] font-jetbrains text-text-muted">${formatDate(pos.item.targetDate)}</span>`;
@@ -923,7 +926,7 @@ function initInteractiveDag(container, project, data) {
     const { item, tier } = pos;
 
     inspBadge.textContent = tier.toUpperCase();
-    inspTitle.textContent = item.title || item.name || item.id;
+    inspTitle.textContent = item.title || item.name || store.getTestCase(item.testCaseId)?.title || 'Test run';
     inspDesc.textContent = item.description || item.notes || 'No extended notes provided for this entity.';
 
     let meta = '';
@@ -936,7 +939,7 @@ function initInteractiveDag(container, project, data) {
       meta = `Estimate: ${item.estimate || 3} pts • Assignee: ${item.assigneeName || 'Sprint Team'}`;
       jumpRoute = '#/sprints';
     } else if (tier === 'test') {
-      meta = `Result: ${item.result || 'Pending'} • Case: ${item.testCaseId || item.id}`;
+      meta = `Result: ${item.result || 'Pending'} • Executed: ${formatDate(item.executedAt)}`;
       jumpRoute = '#/tests';
     } else if (tier === 'bug') {
       meta = `Severity: ${item.severity} • Priority: ${item.priority} • Status: ${item.status}`;

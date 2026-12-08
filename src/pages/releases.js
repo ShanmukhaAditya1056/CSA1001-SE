@@ -1,7 +1,7 @@
 // DevTrack Releases & Traceability Matrix
 import { store } from '../store.js';
 import { teamCollab } from '../collab.js';
-import { statusChip, priorityChip, severityChip, formatDate, showToast, showModal, closeModal } from '../ui.js';
+import { statusChip, priorityChip, severityChip, formatDate, showToast, showModal, closeModal, escapeHtml } from '../ui.js';
 import { BUG_RESOLVED_STATES } from '../rules.js';
 import { calculateTraceCoverage } from '../utils/zeroState.js';
 import { jsPDF } from 'jspdf';
@@ -63,7 +63,7 @@ export function renderReleases(container) {
           </button>
           <button id="add-release-btn" class="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary hover:bg-primary-fixed text-on-primary font-semibold text-body-md transition-all shadow-md shadow-primary/20 active:scale-95">
             <span class="material-symbols-outlined text-[18px]">rocket_launch</span>
-            <span>+ Cut New Release</span>
+            <span>Cut New Release</span>
           </button>
         </div>
       </div>
@@ -219,7 +219,6 @@ export function renderReleases(container) {
                       <!-- 1. Requirement Spec -->
                       <td class="py-3.5 px-4 align-top max-w-xs">
                         <div class="flex items-center gap-1.5 mb-1">
-                          <span class="text-mono-md font-bold text-primary">${req.id}</span>
                           ${priorityChip(req.priority)}
                         </div>
                         <div class="font-inter font-semibold text-text-primary text-[13px] line-clamp-2">${req.title}</div>
@@ -233,7 +232,7 @@ export function renderReleases(container) {
                           <div class="space-y-1">
                             ${row.tasks.map(t => `
                               <div class="flex items-center gap-1.5 text-[11px]">
-                                <span class="text-secondary font-bold">${t.id}</span>
+                                <span class="text-secondary font-bold truncate max-w-[180px]">${escapeHtml(t.title)}</span>
                                 ${statusChip(t.status)}
                               </div>
                             `).join('')}
@@ -249,7 +248,7 @@ export function renderReleases(container) {
                           <div class="space-y-1">
                             ${row.testRuns.map(tr => `
                               <div class="flex items-center gap-1.5 text-[11px]">
-                                <span class="text-text-primary font-bold">${tr.testCaseId}</span>
+                                <span class="text-text-primary font-bold truncate max-w-[180px]">${escapeHtml(store.getTestCase(tr.testCaseId)?.title || 'Test case')}</span>
                                 ${statusChip(tr.result)}
                               </div>
                             `).join('')}
@@ -268,7 +267,7 @@ export function renderReleases(container) {
                           <div class="space-y-1">
                             ${row.bugs.map(b => `
                               <div class="flex items-center gap-1.5 text-[11px]">
-                                <span class="text-status-defect font-bold">${b.id}</span>
+                                <span class="text-status-defect font-bold truncate max-w-[180px]">${escapeHtml(b.title)}</span>
                                 ${severityChip(b.severity)}
                                 ${statusChip(b.status)}
                               </div>
@@ -381,7 +380,7 @@ function renderAuditGateBadge(row) {
     return `
       <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/30 text-[11px] font-bold tracking-wide">
         <span class="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse"></span>
-        BLOCKED (${criticalDefects.length} CRITICAL)
+        BLOCKED (${criticalDefects.length} CRITICAL/HIGH)
       </span>
     `;
   }
@@ -583,7 +582,7 @@ async function exportMatrixPDF({ project, traceability, releases, traceCoverage,
               let statusText = 'QA PENDING';
               let statusColor = '#f59e0b';
               if (criticalDefects.length > 0) {
-                statusText = `BLOCKED (${criticalDefects.length} CRITICAL)`;
+                statusText = `BLOCKED (${criticalDefects.length} CRITICAL/HIGH)`;
                 statusColor = '#f43f5e';
               } else if (otherDefects.length > 0) {
                 statusText = `BLOCKED (${otherDefects.length} DEFECTS)`;
@@ -599,18 +598,17 @@ async function exportMatrixPDF({ project, traceability, releases, traceCoverage,
               return `
                 <tr style="border-bottom: 1px solid #1e293b;">
                   <td style="padding: 10px 12px;">
-                    <div style="font-weight: 700; color: #38bdf8;">${req.id}</div>
                     <div style="font-family: Inter, sans-serif; font-size: 11px; color: #cbd5e1; max-width: 260px;">${req.title}</div>
                   </td>
                   <td style="padding: 10px 12px; color: #e2e8f0;">${req.priority}</td>
                   <td style="padding: 10px 12px; color: #94a3b8;">
-                    ${row.tasks.length > 0 ? row.tasks.map(t => `${t.id} (${t.status})`).join(', ') : 'None'}
+                    ${row.tasks.length > 0 ? row.tasks.map(t => `${escapeHtml(t.title)} (${t.status})`).join(', ') : 'None'}
                   </td>
                   <td style="padding: 10px 12px; color: #94a3b8;">
-                    ${row.testRuns.length > 0 ? row.testRuns.map(r => `${r.testCaseId}: ${r.result}`).join(', ') : `${row.testCases.length} case(s), unexecuted`}
+                    ${row.testRuns.length > 0 ? row.testRuns.map(r => `${escapeHtml(store.getTestCase(r.testCaseId)?.title || 'Test case')}: ${r.result}`).join(', ') : `${row.testCases.length} case(s), unexecuted`}
                   </td>
                   <td style="padding: 10px 12px; color: ${row.bugs.length > 0 ? '#f43f5e' : '#10b981'};">
-                    ${row.bugs.length > 0 ? row.bugs.map(b => `${b.id} (${b.severity})`).join(', ') : 'Clean (0)'}
+                    ${row.bugs.length > 0 ? row.bugs.map(b => `${escapeHtml(b.title)} (${b.severity})`).join(', ') : 'Clean (0)'}
                   </td>
                   <td style="padding: 10px 12px; text-align: center;">
                     <span style="display: inline-block; padding: 4px 10px; border-radius: 9999px; font-weight: 700; font-size: 10px; background: rgba(255,255,255,0.05); border: 1px solid ${statusColor}; color: ${statusColor};">

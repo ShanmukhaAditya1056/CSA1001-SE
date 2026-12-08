@@ -119,7 +119,7 @@ export function renderSprints(container) {
       swimlanes.push({
         id: r.id,
         title: r.title,
-        subtitle: `MoSCoW: ${r.priority} | ID: ${r.id}`,
+        subtitle: `MoSCoW: ${r.priority}`,
         avatarHtml: `<span class="material-symbols-outlined text-[18px] text-primary">rule</span>`,
         tasks: epicTasks
       });
@@ -181,7 +181,7 @@ export function renderSprints(container) {
           <!-- Add Task Button -->
           <button id="add-task-btn" class="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary hover:bg-primary-fixed text-on-primary font-semibold text-label-md transition-all shadow-md shadow-primary/20 active:scale-95 cursor-pointer">
             <span class="material-symbols-outlined text-[18px]">add_task</span>
-            <span>+ Add Task</span>
+            <span>Add Task</span>
           </button>
         </div>
       </div>
@@ -712,7 +712,7 @@ export function openTaskModal(projectId, existingTaskOrSprintId = null, onSaved 
         <label class="block text-label-md font-medium text-text-secondary mb-1">Linked Requirement Specification</label>
         <select id="task-req" class="w-full bg-surface-base text-text-primary text-body-md px-3 py-2 rounded-lg border border-border-subtle focus:border-primary outline-none cursor-pointer">
           <option value="">None (Independent Technical Debt)</option>
-          ${reqs.map(r => `<option value="${r.id}" ${task?.requirementIds?.includes(r.id) ? 'selected' : ''}>${escapeHtml(r.id)}: ${escapeHtml(r.title)}</option>`).join('')}
+          ${reqs.map(r => `<option value="${r.id}" ${task?.requirementIds?.includes(r.id) ? 'selected' : ''}>${escapeHtml(r.title)}</option>`).join('')}
         </select>
       </div>
 
@@ -812,7 +812,7 @@ export function openTaskModal(projectId, existingTaskOrSprintId = null, onSaved 
         </div>
       </div>
     </form>
-  `, { title: isEdit ? `Edit Task: ${task.id}` : 'Create Implementation Task' });
+  `, { title: isEdit ? `Edit Task: ${escapeHtml(task.title)}` : 'Create Implementation Task' });
 
   // Delete task handler
   
