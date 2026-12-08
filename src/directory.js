@@ -4,6 +4,7 @@
 // it falls back to this browser's store, which syncs across tabs.
 import { store } from './store.js';
 import { UNREGISTERED_USER_MESSAGE, ALREADY_MEMBER_MESSAGE, PENDING_INVITATION_MESSAGE, INVITE_FAILED_MESSAGE } from './rules.js';
+import { sendInvitationEmail } from './inviteEmail.js';
 
 const normalizeEmail = (email) => (email || '').trim().toLowerCase();
 
@@ -65,6 +66,14 @@ export function describeDirectoryError(err) {
   return err?.message || String(err);
 }
 
+// Emails the invitation once it is stored. Never fails the invitation itself:
+// the result ({ sent, reason }) is attached so the page can say what happened.
+async function withEmail(res) {
+  res.email = await sendInvitationEmail(res.data);
+  if (!res.email.sent && res.email.reason !== 'not-configured') console.warn('[Directory] Invitation email not sent:', res.email.reason);
+  return res;
+}
+
 export async function checkUserRegistered(email) {
   const clean = normalizeEmail(email);
   if (!clean) return { exists: false };
@@ -95,7 +104,7 @@ async function redeliverPendingInvitation(projectId, email, check) {
     });
     // Already in Firestore: it really was delivered, keep the duplicate message.
     if (!created) return check;
-    return { data: pending };
+    return withEmail({ data: pending });
   } catch (err) {
     return { error: `${INVITE_FAILED_MESSAGE} ${describeDirectoryError(err)}` };
   }
@@ -141,7 +150,7 @@ export async function sendProjectInvitation(projectId, email, role) {
       store.discardInvitation(res.data.id);
       throw err;
     }
-    return res;
+    return withEmail(res);
   } catch (err) {
     return { error: `${INVITE_FAILED_MESSAGE} ${describeDirectoryError(err)}` };
   }
@@ -189,7 +198,7 @@ export async function resendProjectInvitation(invitationId) {
     console.warn('[Directory] Resend not propagated:', err);
     return { error: `${INVITE_FAILED_MESSAGE} ${describeDirectoryError(err)}` };
   }
-  return res;
+  return withEmail(res);
 }
 
 export async function revokeProjectInvitation(invitationId) {

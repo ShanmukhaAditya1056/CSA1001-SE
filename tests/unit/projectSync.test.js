@@ -1,6 +1,7 @@
 // DevTrack unit tests: project data is shared between teammates' accounts
 import assert from 'node:assert';
 import { createProjectSync, wireJson, hashString, mergeRecords } from '../../src/projectSync.js';
+import { canWriteKind } from '../../src/rules.js';
 
 function makeStorage() {
   const data = {};
@@ -109,7 +110,8 @@ export async function runProjectSyncTests() {
   const bConflicts = [];
   const bDeletes = [];
   const bStatuses = [];
-  const syncB = createProjectSync({ store: B, transport: cloud.transportFor('uid-b'), userId: 'uid-b', storage: makeStorage(), debounceMs: 5, onRemoteChange: pid => bChanges.push(pid), onConflict: c => bConflicts.push(c), onRemoteDelete: (pid, items) => bDeletes.push(...items.map(i => ({ pid, ...i }))), onStatus: s => bStatuses.push(s), log: quiet });
+  const bRefused = [];
+  const syncB = createProjectSync({ store: B, transport: cloud.transportFor('uid-b'), userId: 'uid-b', storage: makeStorage(), debounceMs: 5, onRemoteChange: pid => bChanges.push(pid), onConflict: c => bConflicts.push(c), onRemoteDelete: (pid, items) => bDeletes.push(...items.map(i => ({ pid, ...i }))), onStatus: s => bStatuses.push(s), onRefused: (pid, items) => bRefused.push(...items), log: quiet });
   syncB.setRemoteProjects([project.id]);
   await tick();
   assert.strictEqual(B.getTask(taskA.id)?.title, 'Build login', "A's task reaches B");
@@ -139,6 +141,25 @@ export async function runProjectSyncTests() {
   await tick();
   assert.strictEqual(JSON.stringify([...cloud.records[project.id].values()]), before, 'Unchanged data is not re-uploaded');
   console.log('✓ Unchanged data is not uploaded again');
+
+  // 4b. Changes the role no longer allows are undone instead of retried forever
+  const cloudBugBefore = cloud.records[project.id].get(`bugs__${bug.id}`).data;
+  assert.ok(!B.updateBug(bug.id, { title: 'Edited before demotion' }).error);
+  const orphan = B.createTask(project.id, { title: 'Made before demotion' }).data;
+  B._load().members.find(mm => mm.projectId === project.id && mm.userId === 'uid-b').role = 'Viewer'; // owner demoted B meanwhile
+  B._save();
+  await tick();
+  assert.strictEqual(cloud.records[project.id].get(`bugs__${bug.id}`).data, cloudBugBefore, 'Refused edit is not uploaded');
+  assert.strictEqual(B.getBug(bug.id).title, 'Crash on submit', "B's copy goes back to the team's version");
+  assert.strictEqual(B.getTask(orphan.id), undefined, 'A record the role may not create is removed locally');
+  assert.ok(![...cloud.records[project.id].keys()].includes(`tasks__${orphan.id}`), 'and never reaches the cloud');
+  assert.deepStrictEqual(bRefused.map(i => i.title).sort(), ['Edited before demotion', 'Made before demotion'], 'B is told which changes were undone');
+  assert.strictEqual(bStatuses.at(-1), 'synced', 'Nothing is left stuck as unsynced');
+  B._load().members.find(mm => mm.projectId === project.id && mm.userId === 'uid-b').role = 'Developer';
+  B._save();
+  await tick();
+  assert.strictEqual(bRefused.length, 2, 'No further refusals once the role allows it again');
+  console.log("✓ Changes the user's role does not allow are undone, not retried forever");
 
   // 5. A record deleted while an account was offline is not resurrected
   syncA.stop();
@@ -300,6 +321,20 @@ export async function runProjectSyncTests() {
   assert.strictEqual(idleStatuses.at(-1), 'error', 'and the failure is shown');
   console.log('✓ Sync status never claims "synced" for unpublished work');
 
+  // 11. The app's table of who may write what matches firestore.rules (writersOf)
+  const RULES_WRITERS = {
+    requirements: ['Owner', 'Developer'], requirementHistory: ['Owner', 'Developer'], sprints: ['Owner', 'Developer'], tasks: ['Owner', 'Developer'],
+    testCases: ['Owner', 'Tester'], testRuns: ['Owner', 'Tester'], bugs: ['Owner', 'Developer', 'Tester'], releases: ['Owner'],
+    auditLogs: ['Owner', 'Developer', 'Tester', 'Viewer']
+  };
+  for (const [kind, writers] of Object.entries(RULES_WRITERS)) {
+    for (const role of ['Owner', 'Developer', 'Tester', 'Viewer']) {
+      assert.strictEqual(canWriteKind(role, kind), writers.includes(role), `${role} / ${kind} must match firestore.rules`);
+    }
+    assert.strictEqual(canWriteKind(null, kind), false, `non-members never write ${kind}`);
+  }
+  console.log('✓ Role table matches the server rules for every record kind');
+
   syncA3.stop(); syncB.stop(); syncC2.stop(); syncD.stop();
-  console.log('✓ All 18 Shared Project Data tests PASSED!\n');
+  console.log('✓ All 20 Shared Project Data tests PASSED!\n');
 }

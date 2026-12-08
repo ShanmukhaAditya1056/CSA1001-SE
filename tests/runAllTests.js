@@ -8,6 +8,7 @@ import { runFirestoreRestTests } from './unit/firestoreRest.test.js';
 import { runMemberProfileTests } from './unit/memberProfile.test.js';
 import { runProjectSyncTests } from './unit/projectSync.test.js';
 import { runTeamLiveTests } from './unit/teamLive.test.js';
+import { runInviteEmailTests } from './unit/inviteEmail.test.js';
 import { runApiSecurityTests } from './integration/apiSecurity.test.js';
 import { runLifecycleFlowTests } from './integration/lifecycleFlow.test.js';
 import { runLifecycleSmokeTest } from './e2e/lifecycleSmoke.test.js';
@@ -21,7 +22,7 @@ async function main() {
   console.log('===============================================================');
 
   let passedSuites = 0;
-  let totalSuites = 13;
+  let totalSuites = 14;
 
   try {
     // 0. Ensure API Server is running
@@ -73,6 +74,10 @@ async function main() {
     await runTeamLiveTests();
     passedSuites++;
 
+    // 3h. Invitation emails (EmailJS)
+    await runInviteEmailTests();
+    passedSuites++;
+
     // 4. API Security & Project Isolation Tests
     await runApiSecurityTests();
     passedSuites++;
@@ -98,8 +103,9 @@ async function main() {
     console.log('   - Client Store Rule Enforcement: 7/7 passed');
     console.log('   - Real-Time Verified Invitations: 8/8 passed');
     console.log('   - Firestore REST Client: 7/7 passed');
-    console.log('   - Shared Project Data Sync: 18/18 passed');
+    console.log('   - Shared Project Data Sync: 20/20 passed');
     console.log('   - Live Presence & Team Activity: 5/5 passed');
+    console.log('   - Invitation Emails (EmailJS): 4/4 passed');
     console.log('   - Team Member Profiles: 4/4 passed');
     console.log('   - API Security & Isolation: 7/7 suites passed');
     console.log('   - Lifecycle Journey: 12/12 steps passed');

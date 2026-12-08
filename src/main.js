@@ -565,19 +565,31 @@ function setSyncStatus(status) {
 window.addEventListener('online', renderSyncStatus);
 window.addEventListener('offline', renderSyncStatus);
 
-const DELETED_KIND_LABEL = { requirements: 'Requirement', sprints: 'Sprint', tasks: 'Task', testCases: 'Test case', testRuns: 'Test run', bugs: 'Defect', releases: 'Release' };
+const KIND_LABEL = { requirements: 'Requirement', sprints: 'Sprint', tasks: 'Task', testCases: 'Test case', testRuns: 'Test run', bugs: 'Defect', releases: 'Release' };
+
+// Changes your role does not allow (for example made just before the owner
+// changed your role) were undone so you see what the team sees.
+function notifyRefusedChanges(projectId, items) {
+  const shown = items.filter(i => KIND_LABEL[i.kind]);
+  if (!shown.length) return;
+  const role = store.getUserRole(projectId) || 'current';
+  const what = shown.length === 1
+    ? (shown[0].title ? `Your change to ${KIND_LABEL[shown[0].kind].toLowerCase()} "${shown[0].title}"` : `Your change to a ${KIND_LABEL[shown[0].kind].toLowerCase()}`)
+    : `${shown.length} of your changes`;
+  showToast(`${what} could not be shared: your ${role} role does not allow it, so it was undone.`, 'warning');
+}
 
 // A teammate deleted items in the open project. Say so, so a form that is
 // still open for one of them does not fail without explanation.
 function notifyRemoteDelete(projectId, items) {
   if (projectId !== store.getActiveProjectId()) return;
-  const shown = items.filter(i => DELETED_KIND_LABEL[i.kind]);
+  const shown = items.filter(i => KIND_LABEL[i.kind]);
   if (!shown.length) return;
   const modal = document.getElementById('modal-container');
   const modalOpen = modal && !modal.classList.contains('hidden');
   if (shown.length === 1) {
     const { kind, title } = shown[0];
-    const name = title ? `${DELETED_KIND_LABEL[kind]} "${title}"` : `A ${DELETED_KIND_LABEL[kind].toLowerCase()}`;
+    const name = title ? `${KIND_LABEL[kind]} "${title}"` : `A ${KIND_LABEL[kind].toLowerCase()}`;
     showToast(`${name} was deleted by a teammate.${modalOpen ? ' If it is open here, it can no longer be saved.' : ''}`, 'warning');
   } else {
     showToast(`${shown.length} items were deleted by a teammate.${modalOpen ? ' Anything of theirs open here can no longer be saved.' : ''}`, 'warning');
@@ -642,7 +654,7 @@ export function mountRealtimeListeners(user) {
 
   // Mount useRealtimeProjects listener:
   // query on projects so newly joined project appears in dropdown immediately without reload
-  projectSync = startProjectSync(user, { onRemoteChange: refreshAfterRemoteChange, onConflict: notifyEditConflict, onRemoteDelete: notifyRemoteDelete, onStatus: setSyncStatus });
+  projectSync = startProjectSync(user, { onRemoteChange: refreshAfterRemoteChange, onConflict: notifyEditConflict, onRemoteDelete: notifyRemoteDelete, onRefused: notifyRefusedChanges, onStatus: setSyncStatus });
   // Presence and team activity across accounts (falls back to this browser only).
   getTeamLiveTransport().then(transport => {
     if (transport && realtimeListenersKey === key) teamCollab.attachRemote(transport);

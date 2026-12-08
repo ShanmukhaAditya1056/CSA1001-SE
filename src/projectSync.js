@@ -18,6 +18,7 @@
 //   watchRecords(projectId, onDocs([{ id, kind, data }]), onError) -> unsubscribe
 
 import { toFields, toValue } from './firestoreRest.js';
+import { canWriteKind } from './rules.js';
 
 const STATE_PREFIX = 'devtrack_sync_v1_';
 const MAX_DOC_CHARS = 900000; // Firestore documents are capped at 1 MiB
@@ -107,7 +108,7 @@ export function buildRecordWrites(r, projectId, uid, { upserts = [], deletes = [
   ];
 }
 
-export function createProjectSync({ store, transport, userId, storage = globalThis.localStorage, debounceMs = 400, onRemoteChange = () => {}, onConflict = () => {}, onRemoteDelete = () => {}, onStatus = () => {}, log = console }) {
+export function createProjectSync({ store, transport, userId, storage = globalThis.localStorage, debounceMs = 400, onRemoteChange = () => {}, onConflict = () => {}, onRemoteDelete = () => {}, onRefused = () => {}, onStatus = () => {}, log = console }) {
   const stateKey = STATE_PREFIX + userId;
   let state;
   try { state = JSON.parse(storage?.getItem(stateKey) || 'null'); } catch { state = null; }
@@ -249,7 +250,7 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
       seen.add(doc.id);
       const h = hashString(doc.data);
       const rev = Number(doc.rev) || 0;
-      if (known[doc.id] === h) { revs[doc.id] = Math.max(revs[doc.id] || 0, rev); return; } // nothing new
+      if (known[doc.id] === h) { revs[doc.id] = Math.max(revs[doc.id] || 0, rev); base.set(baseKey(doc.id), doc.data); return; } // nothing new
       const mine = local.get(doc.id);
       revs[doc.id] = rev;
       if (mine && hashString(mine) === h) { known[doc.id] = h; base.set(baseKey(doc.id), doc.data); return; } // same content already
@@ -343,10 +344,53 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
     try { onStatus(status); } catch {}
   }
 
+  // Changes this user's role may not make (e.g. made before being moved to
+  // Viewer) would be refused by the server forever. Put the team's version
+  // back instead and say so.
+  function revertRefused(projectId, upserts, deletes) {
+    const known = state.records[projectId];
+    const revs = state.revs[projectId];
+    const restore = [];
+    const remove = [];
+    const items = [];
+    const titleOf = (json) => { try { const r = JSON.parse(json); return r.title || r.name || ''; } catch { return ''; } };
+    upserts.forEach(u => {
+      const cloud = base.get(`${projectId}/${u.docId}`);
+      if (cloud) restore.push({ kind: u.kind, record: JSON.parse(cloud) });
+      else remove.push({ kind: u.kind, id: u.id }); // never shared: nothing to go back to
+      items.push({ kind: u.kind, id: u.id, title: titleOf(u.data) });
+    });
+    deletes.forEach(docId => {
+      const ref = parseDocId(docId);
+      const cloud = base.get(`${projectId}/${docId}`);
+      if (ref && cloud) {
+        restore.push({ kind: ref.kind, record: JSON.parse(cloud) });
+        items.push({ ...ref, title: titleOf(cloud) });
+      } else {
+        // Unknown content: forget it so the next read brings it back.
+        delete known[docId];
+        delete revs[docId];
+      }
+    });
+    saveState();
+    if (restore.length || remove.length) {
+      store.applyRemoteRecords(projectId, { upserts: restore, deletes: remove });
+      onRemoteChange(projectId);
+    }
+    if (items.length) onRefused(projectId, items);
+  }
+
   async function pushProject(projectId) {
     const known = (state.records[projectId] ||= {});
     const revs = (state.revs[projectId] ||= {});
-    const { upserts, deletes } = pendingChanges(projectId);
+    const pending = pendingChanges(projectId);
+    const role = store.getUserRole(projectId);
+    const allowed = kind => canWriteKind(role, kind);
+    const refusedUps = pending.upserts.filter(u => !allowed(u.kind));
+    const refusedDels = pending.deletes.filter(d => !allowed(parseDocId(d)?.kind));
+    if (refusedUps.length || refusedDels.length) revertRefused(projectId, refusedUps, refusedDels);
+    const upserts = pending.upserts.filter(u => allowed(u.kind));
+    const deletes = pending.deletes.filter(d => allowed(parseDocId(d)?.kind));
 
     const commit = async (up, del) => {
       await transport.commitRecords(projectId, { upserts: up.map(({ h, ...u }) => u), deletes: del });

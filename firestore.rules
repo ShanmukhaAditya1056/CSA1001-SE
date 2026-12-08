@@ -91,7 +91,8 @@ service cloud.firestore {
 
     // Readable only by the creator and members listed in memberIds.
     // Queries must filter on memberIds / createdBy or they are rejected.
-    // Only the owner manages membership; other members cannot touch it.
+    // Only the owner edits the project (name, preferences, membership); others
+    // can only add themselves by accepting an invitation.
     match /projects/{projectId} {
       allow read: if signedIn() && isProjectMember();
       allow create: if signedIn() && (
@@ -101,7 +102,6 @@ service cloud.firestore {
       );
       allow update: if signedIn() && (
         isProjectOwner()
-        || (isProjectMember() && !changedKeys().hasAny(['createdBy', 'members', 'memberIds']))
         || (onlyAddsSelf() && joiningViaInvite(projectId))
         || claimingViaInvite(projectId)
       );
@@ -110,7 +110,8 @@ service cloud.firestore {
 
     // ------------------------------------------------------ project records
     // Shared project data (requirements, tasks, tests, bugs, releases...).
-    // Members read everything; everyone except Viewers can write.
+    // Members read everything; what they may change depends on their role,
+    // matching PERMISSIONS in src/rules.js.
     function projectDoc(projectId) {
       return get(/databases/$(database)/documents/projects/$(projectId)).data;
     }
@@ -120,11 +121,45 @@ service cloud.firestore {
       return request.auth.uid in p.get('memberIds', []) || p.get('createdBy', null) == request.auth.uid;
     }
 
-    function canWriteProject(projectId) {
+    // The caller's role in the project, or 'none' for non-members.
+    function projectRole(projectId) {
       let p = projectDoc(projectId);
-      return p.get('createdBy', null) == request.auth.uid
-        || (request.auth.uid in p.get('memberIds', [])
-          && p.get('members', {}).get(request.auth.uid, {}).get('role', 'Viewer') != 'Viewer');
+      return p.get('createdBy', null) == request.auth.uid ? 'Owner'
+        : (request.auth.uid in p.get('memberIds', [])
+          ? p.get('members', {}).get(request.auth.uid, {}).get('role', 'Viewer')
+          : 'none');
+    }
+
+    // Roles allowed to change each kind of record. Every member (Viewers too)
+    // may add to the activity log, since joining a project is logged.
+    function writersOf(kind) {
+      return kind in ['requirements', 'requirementHistory', 'sprints', 'tasks'] ? ['Owner', 'Developer']
+        : kind in ['testCases', 'testRuns'] ? ['Owner', 'Tester']
+        : kind == 'bugs' ? ['Owner', 'Developer', 'Tester']
+        : kind == 'releases' ? ['Owner']
+        : kind == 'auditLogs' ? ['Owner', 'Developer', 'Tester', 'Viewer']
+        : [];
+    }
+
+    function canWriteKind(projectId, kind) {
+      return projectRole(projectId) in writersOf(kind);
+    }
+
+    // Moving a defect into Verified or Closed is QA sign-off (bug.verify):
+    // Owners and Testers only. Records are stored as JSON text; a JSON string
+    // value can never contain the unescaped sequence "status":"Verified", so
+    // this only matches the bug's own status field.
+    function entersVerifyState() {
+      let after = request.resource.data.data;
+      let before = resource == null ? '' : resource.data.data;
+      return (after.matches('.*"status":"Verified".*') && !before.matches('.*"status":"Verified".*'))
+        || (after.matches('.*"status":"Closed".*') && !before.matches('.*"status":"Closed".*'));
+    }
+
+    function bugStatusAllowed(projectId) {
+      return request.resource.data.kind != 'bugs'
+        || projectRole(projectId) in ['Owner', 'Tester']
+        || !entersVerifyState();
     }
 
     // rev is a version number: an update must build on the stored version
@@ -140,10 +175,20 @@ service cloud.firestore {
 
     match /projects/{projectId}/records/{recordId} {
       allow read: if signedIn() && canReadProject(projectId);
-      allow create: if signedIn() && canWriteProject(projectId) && validRecord(recordId);
-      allow update: if signedIn() && canWriteProject(projectId) && validRecord(recordId)
-        && request.resource.data.rev == resource.data.get('rev', 0) + 1;
-      allow delete: if signedIn() && canWriteProject(projectId);
+      allow create: if signedIn() && validRecord(recordId)
+        && canWriteKind(projectId, request.resource.data.kind)
+        && bugStatusAllowed(projectId);
+      allow update: if signedIn() && validRecord(recordId)
+        && canWriteKind(projectId, request.resource.data.kind)
+        && bugStatusAllowed(projectId)
+        && request.resource.data.rev == resource.data.get('rev', 0) + 1
+        // Activity log entries can only be changed by whoever wrote them.
+        && (request.resource.data.kind != 'auditLogs' || resource.data.updatedBy == request.auth.uid);
+      // The kind comes from the document id, so deleting a record that is
+      // already gone is still checked. The activity log is never deleted.
+      allow delete: if signedIn()
+        && recordId.split('__')[0] != 'auditLogs'
+        && canWriteKind(projectId, recordId.split('__')[0]);
     }
 
     // Each member's presence heartbeat and recent team actions. Members read

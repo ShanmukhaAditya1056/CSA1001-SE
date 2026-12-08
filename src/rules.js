@@ -23,6 +23,24 @@ export function can(role, action) {
   return Boolean(role && PERMISSIONS[action]?.includes(role));
 }
 
+// Who may change each kind of shared record. firestore.rules enforces the
+// same table (writersOf) for teammates' uploads.
+const SYNC_KIND_PERMISSION = {
+  requirements: 'requirement.write',
+  requirementHistory: 'requirement.write',
+  sprints: 'sprint.write',
+  tasks: 'task.write',
+  testCases: 'testcase.write',
+  testRuns: 'testrun.create',
+  bugs: 'bug.update',
+  releases: 'release.write'
+};
+
+export function canWriteKind(role, kind) {
+  if (kind === 'auditLogs') return Boolean(role); // any member; joining is logged
+  return can(role, SYNC_KIND_PERMISSION[kind]);
+}
+
 export function permissionError(role, action) {
   if (can(role, action)) return null;
   if (!role) return 'Forbidden: You are not a member of this project.';

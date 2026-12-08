@@ -2,6 +2,18 @@
 import { store } from '../store.js';
 import { avatar, formatDate, showToast, showModal, closeModal, showConfirm, escapeHtml } from '../ui.js';
 import { sendProjectInvitation, revokeProjectInvitation, resendProjectInvitation } from '../directory.js';
+
+// Toast for a sent invitation, saying whether the email went out too.
+function announceInvitation(res, email, verb = 'sent') {
+  const mail = res.email || { sent: false, reason: 'not-configured' };
+  if (mail.sent) {
+    showToast(`Invitation ${verb} and emailed to ${email}.`, 'success');
+  } else if (mail.reason === 'not-configured') {
+    showToast(`Invitation ${verb} to ${email}. They will see it in their in-app inbox.`, 'success');
+  } else {
+    showToast(`Invitation ${verb} to ${email}'s in-app inbox, but the email could not be sent (${mail.reason}). You can copy the invite link from Pending Invitations.`, 'warning');
+  }
+}
 import { openMemberProfile } from './memberProfile.js';
 import { getTeamPreferences, saveTeamPreferences } from '../collab.js';
 
@@ -480,7 +492,7 @@ export function renderTeam(container) {
       if (res.error) {
         showToast(res.error, 'error');
       } else {
-        showToast(`Invitation resent to ${email} with renewed 7-day validity!`, 'success');
+        announceInvitation(res, email, 'resent');
         renderTeam(container);
       }
     });
@@ -635,7 +647,7 @@ function openAddMemberModal(projectId, onSaved) {
     const role = document.getElementById('mem-role').value;
 
     submitBtn.disabled = true;
-    submitBtn.textContent = 'Checking account...';
+    submitBtn.textContent = 'Sending invitation...';
     const res = await sendProjectInvitation(projectId, email, role);
     submitBtn.disabled = false;
     submitBtn.textContent = 'Send Invitation';
@@ -647,7 +659,7 @@ function openAddMemberModal(projectId, onSaved) {
     }
 
     closeModal();
-    showToast(`Invitation sent successfully to ${res.data.inviteeEmail}.`, 'success');
+    announceInvitation(res, res.data.inviteeEmail || email);
     if (onSaved) onSaved();
   });
 }
