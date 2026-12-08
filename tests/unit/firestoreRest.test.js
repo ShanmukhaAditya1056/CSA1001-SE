@@ -1,6 +1,6 @@
 // DevTrack unit tests: Firestore REST client request shapes (mocked network)
 import assert from 'node:assert';
-import { createFirestoreRest, toValue, fromDocument } from '../../src/firestoreRest.js';
+import { createFirestoreRest, toValue, toFields, fromDocument } from '../../src/firestoreRest.js';
 
 function mockFetch(responder) {
   const calls = [];
@@ -86,5 +86,22 @@ export async function runFirestoreRestTests() {
   await assert.rejects(hanging.create('invitations', 'inv-1', {}), err => err.code === 'unavailable');
   console.log('✓ Unanswered requests time out with an "unavailable" error');
 
-  console.log('✓ All 5 Firestore REST Client tests PASSED!\n');
+  // 5. Atomic multi-document writes (accepting an invitation) use :commit
+  assert.deepStrictEqual(toValue({ role: 'Developer', n: 1 }),
+    { mapValue: { fields: { role: { stringValue: 'Developer' }, n: { integerValue: '1' } } } }, 'Objects encode as maps');
+  const c = mockFetch(() => ({ json: { writeResults: [{}] } }));
+  const fc = createFirestoreRest({ projectId: 'demo-proj', getToken: async () => 'T', fetchImpl: c.fetchImpl });
+  assert.strictEqual(fc.docName('invitations', 'inv-1'), 'projects/demo-proj/databases/(default)/documents/invitations/inv-1');
+  const writes = [{
+    update: { name: fc.docName('invitations', 'inv-1'), fields: toFields({ status: 'accepted' }) },
+    updateMask: { fieldPaths: ['status'] },
+    currentDocument: { exists: true }
+  }];
+  await fc.commit(writes);
+  assert.strictEqual(c.calls[0].method, 'POST');
+  assert.strictEqual(c.calls[0].url, `${BASE}:commit`);
+  assert.deepStrictEqual(c.calls[0].body, { writes }, 'Writes are sent as one atomic commit');
+  console.log('✓ Atomic commits post all writes together to :commit');
+
+  console.log('✓ All 6 Firestore REST Client tests PASSED!\n');
 }

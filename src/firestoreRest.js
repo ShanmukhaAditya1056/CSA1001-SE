@@ -16,6 +16,8 @@ export function toValue(v) {
   if (v === null || v === undefined) return { nullValue: null };
   if (typeof v === 'boolean') return { booleanValue: v };
   if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  // Plain objects (e.g. a project member entry) are stored as Firestore maps.
+  if (typeof v === 'object' && !Array.isArray(v)) return { mapValue: { fields: toFields(v) } };
   return { stringValue: String(v) };
 }
 
@@ -99,6 +101,16 @@ export function createFirestoreRest({ projectId, getToken, fetchImpl = (...args)
         body: { structuredQuery: { from: [{ collectionId: collection }], where: whereClause } }
       });
       return (rows || []).filter(r => r.document).map(r => fromDocument(r.document));
+    },
+
+    // Full resource name of a document, as :commit writes require.
+    docName(collection, id) {
+      return `projects/${projectId}/databases/(default)/documents/${collection}/${id}`;
+    },
+
+    // Applies several writes atomically (all or nothing), like the SDK's writeBatch.
+    async commit(writes) {
+      return request(':commit', { method: 'POST', body: { writes } });
     }
   };
 }

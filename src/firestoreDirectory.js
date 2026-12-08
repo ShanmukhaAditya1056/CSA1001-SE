@@ -11,18 +11,15 @@ import {
   doc,
   setDoc,
   getDocs,
-  updateDoc,
   query,
   where,
   or,
   limit,
   onSnapshot,
-  writeBatch,
-  serverTimestamp,
-  arrayUnion
+  serverTimestamp
 } from 'https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js';
 import { getFirebaseAuth, waitForAuthReady } from './firebase.js';
-import { createFirestoreRest } from './firestoreRest.js';
+import { createFirestoreRest, toFields, toValue } from './firestoreRest.js';
 
 const POLL_MS = 10000;
 
@@ -366,69 +363,65 @@ export const firestoreBackend = {
     await rest().create('invitations', invitation.id, record);
   },
 
-  // Atomic Accept via writeBatch:
-  // 1. Updates invitations/{inviteId} status to "accepted" (and respondedAt: serverTimestamp())
-  // 2. Adds user's uid and role/profile metadata to projects/{projectId} members list/map
+  // Atomic accept in one REST :commit (all or nothing):
+  // 1. invitations/{inviteId}: status "accepted" + respondedAt
+  // 2. projects/{projectId}: adds the user to members/memberIds
+  // REST instead of the SDK's writeBatch: on networks that block the SDK's
+  // live connection, batch.commit() never settled and joining spun forever.
   async acceptInvitation(inviteId, user, invite) {
-    try {
-      const database = db();
-      const batch = writeBatch(database);
-      const inviteRef = doc(database, 'invitations', inviteId);
-      batch.update(inviteRef, {
-        status: 'accepted',
-        respondedAt: serverTimestamp()
-      });
+    const r = rest();
+    const writes = [{
+      update: { name: r.docName('invitations', inviteId), fields: toFields({ status: 'accepted' }) },
+      updateMask: { fieldPaths: ['status'] },
+      updateTransforms: [{ fieldPath: 'respondedAt', setToServerValue: 'REQUEST_TIME' }],
+      currentDocument: { exists: true }
+    }];
 
-      if (invite?.projectId) {
-        const projectRef = doc(database, 'projects', invite.projectId);
-        const uid = user.uid || user.id;
-        const cleanEmail = (user.email || '').toLowerCase().trim();
-        const displayName = user.displayName || user.name || cleanEmail.split('@')[0];
-        const role = invite.role || 'Developer';
-        const memberData = {
-          uid,
-          email: cleanEmail,
-          displayName,
-          name: displayName,
-          role,
-          joinedAt: new Date().toISOString()
-        };
-        batch.set(projectRef, {
-          members: {
-            [uid]: memberData
-          },
-          memberIds: arrayUnion(uid),
-          // Rules check this invitation (in the same batch) before letting a
+    if (invite?.projectId) {
+      const uid = user.uid || user.id;
+      const cleanEmail = (user.email || '').toLowerCase().trim();
+      const displayName = user.displayName || user.name || cleanEmail.split('@')[0];
+      const role = invite.role || 'Developer';
+      const memberData = {
+        uid,
+        email: cleanEmail,
+        displayName,
+        name: displayName,
+        role,
+        joinedAt: new Date().toISOString()
+      };
+      writes.push({
+        update: {
+          name: r.docName('projects', invite.projectId),
+          // Rules check this invitation (in the same commit) before letting a
           // non-member add themselves to the project.
-          joinedViaInvite: inviteId,
-          updatedAt: serverTimestamp()
-        }, { merge: true });
-      }
+          fields: toFields({ members: { [uid]: memberData }, joinedViaInvite: inviteId })
+        },
+        // Merge: touch only this member's entry, never other members.
+        updateMask: { fieldPaths: [`members.\`${uid}\``, 'joinedViaInvite'] },
+        updateTransforms: [
+          { fieldPath: 'memberIds', appendMissingElements: { values: [toValue(uid)] } },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }
+        ]
+      });
+    }
 
-      await batch.commit();
+    try {
+      await r.commit(writes);
       return { success: true };
     } catch (err) {
       // Do not fall back to only flipping the status: that would show the
       // invite as accepted while the user was never added to the project.
-      console.warn('[firestoreBackend] SDK writeBatch accept error:', err);
+      console.warn('[firestoreBackend] accept error:', err);
       throw err;
     }
   },
 
-  // Decline Invitation: Updates status to "declined"
+  // Decline Invitation: Updates status to "declined" over REST (the SDK's
+  // updateDoc can hang on the same networks as the accept batch did).
   async declineInvitation(inviteId) {
-    try {
-      const database = db();
-      const inviteRef = doc(database, 'invitations', inviteId);
-      await updateDoc(inviteRef, {
-        status: 'declined',
-        respondedAt: serverTimestamp()
-      });
-      return { success: true };
-    } catch (err) {
-      console.warn('[firestoreBackend] SDK decline error, falling back to REST:', err);
-      await this.updateInvitationStatus(inviteId, 'Declined');
-    }
+    await this.updateInvitationStatus(inviteId, 'Declined');
+    return { success: true };
   },
 
   // Make sure a locally pending invitation exists in Firestore. Returns true

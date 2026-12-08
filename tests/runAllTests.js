@@ -87,7 +87,7 @@ async function main() {
     console.log('   - Team Membership, Roles & Isolation: 9/9 passed');
     console.log('   - Client Store Rule Enforcement: 7/7 passed');
     console.log('   - Real-Time Verified Invitations: 8/8 passed');
-    console.log('   - Firestore REST Client: 5/5 passed');
+    console.log('   - Firestore REST Client: 6/6 passed');
     console.log('   - Team Member Profiles: 4/4 passed');
     console.log('   - API Security & Isolation: 7/7 suites passed');
     console.log('   - Lifecycle Journey: 12/12 steps passed');
