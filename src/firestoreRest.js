@@ -31,16 +31,29 @@ export function fromValue(v = {}) {
 export const toFields = (obj) => Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, toValue(v)]));
 export const fromDocument = (docJson) => Object.fromEntries(Object.entries(docJson?.fields || {}).map(([k, v]) => [k, fromValue(v)]));
 
-export function createFirestoreRest({ projectId, getToken, fetchImpl = (...args) => fetch(...args) }) {
+export function createFirestoreRest({ projectId, getToken, fetchImpl = (...args) => fetch(...args), timeoutMs = 20000 }) {
   const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
 
   async function request(path, { method = 'GET', body, allowNotFound = false } = {}) {
     const token = await getToken();
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetchImpl(base + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-    if (res.status === 404 && allowNotFound) return null;
-    const json = await res.json().catch(() => ({}));
+    // A request the network never answers must fail, not leave the UI waiting forever.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let res, json;
+    try {
+      res = await fetchImpl(base + path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: controller.signal });
+      if (res.status === 404 && allowNotFound) return null;
+      json = await res.json().catch(() => ({}));
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        throw Object.assign(new Error('Firestore did not respond in time.'), { code: 'unavailable' });
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
     // runQuery responds with an array, so its errors arrive as [{ error }].
     const failure = Array.isArray(json) ? json.find(row => row?.error)?.error : json?.error;
     if (!res.ok || failure) {

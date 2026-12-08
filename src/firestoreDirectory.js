@@ -26,6 +26,18 @@ import { createFirestoreRest } from './firestoreRest.js';
 
 const POLL_MS = 10000;
 
+// SDK reads wait for the SDK's live connection; on networks that block it,
+// getDocs can stall indefinitely, so the REST fallback after it never ran and
+// "Send invitation" spun forever. Give up after a few seconds instead.
+const SDK_READ_TIMEOUT_MS = 6000;
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error('Firestore did not respond in time.'), { code: 'unavailable' })), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 let cachedDb = null;
 let cachedRest = null;
 
@@ -260,7 +272,7 @@ export const firestoreBackend = {
     try {
       // limit(1) is required by the rules (no bulk listing of users).
       const q = query(collection(db(), 'users'), where('email', '==', cleanEmail), limit(1));
-      const snap = await getDocs(q);
+      const snap = await withTimeout(getDocs(q), SDK_READ_TIMEOUT_MS);
       if (!snap.empty) {
         const d = snap.docs[0].data();
         return {
@@ -298,7 +310,7 @@ export const firestoreBackend = {
         where('senderId', '==', senderId),
         where('invitedEmail', '==', cleanEmail)
       );
-      const snap = await getDocs(q);
+      const snap = await withTimeout(getDocs(q), SDK_READ_TIMEOUT_MS);
       const match = snap.docs
         .map(d => ({ id: d.id, ...d.data() }))
         .find(inv => inv.projectId === projectId && ['pending', 'Pending'].includes(inv.status) && (inv.expiresAtMs ? inv.expiresAtMs > Date.now() : true));

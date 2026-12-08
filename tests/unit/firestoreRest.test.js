@@ -76,5 +76,15 @@ export async function runFirestoreRestTests() {
   await assert.rejects(failing.create('invitations', 'dup', {}), err => err.code === 'already-exists');
   console.log('✓ Firestore errors keep their status codes');
 
-  console.log('✓ All 4 Firestore REST Client tests PASSED!\n');
+  // 4. A request the network never answers fails instead of hanging forever
+  const hanging = createFirestoreRest({
+    projectId: 'demo-proj', getToken: async () => 'T', timeoutMs: 50,
+    fetchImpl: (url, init) => new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    })
+  });
+  await assert.rejects(hanging.create('invitations', 'inv-1', {}), err => err.code === 'unavailable');
+  console.log('✓ Unanswered requests time out with an "unavailable" error');
+
+  console.log('✓ All 5 Firestore REST Client tests PASSED!\n');
 }
