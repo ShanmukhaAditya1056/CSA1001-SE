@@ -107,7 +107,7 @@ export function buildRecordWrites(r, projectId, uid, { upserts = [], deletes = [
   ];
 }
 
-export function createProjectSync({ store, transport, userId, storage = globalThis.localStorage, debounceMs = 400, onRemoteChange = () => {}, onConflict = () => {}, log = console }) {
+export function createProjectSync({ store, transport, userId, storage = globalThis.localStorage, debounceMs = 400, onRemoteChange = () => {}, onConflict = () => {}, onRemoteDelete = () => {}, onStatus = () => {}, log = console }) {
   const stateKey = STATE_PREFIX + userId;
   let state;
   try { state = JSON.parse(storage?.getItem(stateKey) || 'null'); } catch { state = null; }
@@ -125,6 +125,8 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
   let flushing = false;
   let again = false;
   let stopped = false;
+  let failing = false;     // the last upload/publish attempt failed; a retry is scheduled
+  let lastStatus = null;
 
   const saveState = () => { try { storage?.setItem(stateKey, JSON.stringify(state)); } catch (e) { log.warn?.('[projectSync] could not save state', e); } };
 
@@ -222,6 +224,8 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
       watchers.set(pid, w);
       w.unsub = transport.watchRecords(pid, docs => handleRemote(pid, docs), err => {
         log.warn?.(`[projectSync] watch ${pid} failed:`, err?.code || err?.message || err);
+        w.error = true;
+        emitStatus();
       });
     });
   }
@@ -233,6 +237,7 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
     const local = new Map(store.getSyncRecords(projectId).map(r => [docIdFor(r.kind, r.id), wireJson(r.record)]));
     const upserts = [];
     const deletes = [];
+    const removed = []; // deleted by a teammate: { kind, id, title }
     const seen = new Set();
     const baseKey = id => `${projectId}/${id}`;
 
@@ -279,7 +284,12 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
       // (it will be uploaded again by the next push).
       if (mine && !editedHere) {
         const ref = parseDocId(docId);
-        if (ref) deletes.push(ref);
+        if (ref) {
+          deletes.push(ref);
+          let title = '';
+          try { const rec = JSON.parse(mine); title = rec.title || rec.name || ''; } catch {}
+          removed.push({ ...ref, title });
+        }
       }
     });
 
@@ -288,25 +298,55 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
       store.applyRemoteRecords(projectId, { upserts, deletes });
       onRemoteChange(projectId);
     }
+    // The first read only catches up; deletions are news only after that.
     const w = watchers.get(projectId);
-    if (w) w.ready = true;
+    if (removed.length && w?.ready) onRemoteDelete(projectId, removed);
+    if (w) { w.ready = true; w.error = false; }
     schedule();
   }
 
-  async function pushProject(projectId) {
+  // Local changes not uploaded yet.
+  function pendingChanges(projectId, { quiet = false } = {}) {
     const known = (state.records[projectId] ||= {});
     const revs = (state.revs[projectId] ||= {});
     const upserts = [];
     const seen = new Set();
     store.getSyncRecords(projectId).forEach(({ kind, id, record }) => {
       const data = wireJson(record);
-      if (data === null) { log.warn?.(`[projectSync] ${kind} ${id} is too large to share`); return; }
+      if (data === null) { if (!quiet) log.warn?.(`[projectSync] ${kind} ${id} is too large to share`); return; }
       const docId = docIdFor(kind, id);
       seen.add(docId);
       const h = hashString(data);
       if (known[docId] !== h) upserts.push({ docId, kind, id, data, h, rev: (revs[docId] || 0) + 1 });
     });
     const deletes = Object.keys(known).filter(docId => !seen.has(docId) && !APPEND_ONLY_KINDS.has(parseDocId(docId)?.kind));
+    return { upserts, deletes };
+  }
+
+  // 'idle' (nothing shared), 'syncing', 'synced', or 'error' (retrying).
+  function currentStatus() {
+    if (failing || [...watchers.values()].some(w => w.error)) return 'error';
+    if (!watchers.size) return 'idle';
+    for (const [pid, w] of watchers) {
+      if (!w.ready) return 'syncing';
+      const { upserts, deletes } = pendingChanges(pid, { quiet: true });
+      if (upserts.length || deletes.length) return 'syncing';
+    }
+    return 'synced';
+  }
+
+  function emitStatus() {
+    if (stopped) return;
+    const status = currentStatus();
+    if (status === lastStatus) return;
+    lastStatus = status;
+    try { onStatus(status); } catch {}
+  }
+
+  async function pushProject(projectId) {
+    const known = (state.records[projectId] ||= {});
+    const revs = (state.revs[projectId] ||= {});
+    const { upserts, deletes } = pendingChanges(projectId);
 
     const commit = async (up, del) => {
       await transport.commitRecords(projectId, { upserts: up.map(({ h, ...u }) => u), deletes: del });
@@ -338,6 +378,7 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
     if (stopped) return;
     if (flushing) { again = true; return; }
     flushing = true;
+    failing = false;
     try {
       await publishOwned();
       syncWatchers();
@@ -348,6 +389,7 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
       }
     } finally {
       flushing = false;
+      emitStatus();
       if (again && !stopped) { again = false; schedule(); }
     }
   }
@@ -360,6 +402,7 @@ export function createProjectSync({ store, transport, userId, storage = globalTh
 
   let retryTimer = null;
   function retryLater() {
+    failing = true;
     if (stopped || retryTimer) return;
     retryTimer = setTimeout(() => { retryTimer = null; schedule(); }, RETRY_MS);
   }

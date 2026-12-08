@@ -266,6 +266,8 @@ function renderShell(contentRenderer) {
             </div>
           </div>
 
+          <div id="sync-status" class="hidden items-center gap-1.5 px-2 h-9 text-[12px] shrink-0" role="status"></div>
+
           <!-- Light / Dark Theme Toggle -->
           <button id="theme-toggle-btn" class="flex items-center justify-center w-9 h-9 rounded-lg bg-surface-panel hover:bg-surface-elevated text-text-muted hover:text-text-primary border border-border-subtle transition-all cursor-pointer shrink-0" title="${themeToggleState().label}" aria-label="${themeToggleState().label}">
             <span class="material-symbols-outlined text-[20px]">${themeToggleState().icon}</span>
@@ -368,6 +370,7 @@ function renderShell(contentRenderer) {
   });
   refreshPresencePill();
   refreshTeamStream();
+  renderSyncStatus();
 
   document.getElementById('theme-toggle-btn')?.addEventListener('click', (e) => {
     const { icon, label } = themeToggleState(toggleTheme());
@@ -530,6 +533,56 @@ let realtimeProjectsUnsub = null;
 let realtimeListenersKey = null;
 let projectSync = null;
 let remoteRefreshTimer = null;
+let syncStatus = 'idle';
+
+const SYNC_STATUS_VIEW = {
+  syncing: { icon: 'sync', text: 'Syncing\u2026', cls: 'text-text-muted', tip: 'Sharing your latest changes with the team.' },
+  synced: { icon: 'cloud_done', text: 'Synced', cls: 'text-status-passed', tip: 'Your changes are shared with the team.' },
+  error: { icon: 'cloud_off', text: 'Not synced', cls: 'text-status-defect', tip: 'Some changes are not shared with the team yet. Retrying automatically.' },
+  offline: { icon: 'wifi_off', text: 'Offline', cls: 'text-status-defect', tip: 'You are offline. Changes will be shared when you reconnect.' }
+};
+
+// Shows whether this browser's changes have reached teammates yet.
+function renderSyncStatus() {
+  const el = document.getElementById('sync-status');
+  if (!el) return;
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const view = syncStatus === 'idle' ? null : SYNC_STATUS_VIEW[offline ? 'offline' : syncStatus];
+  el.classList.toggle('hidden', !view);
+  el.classList.toggle('flex', !!view);
+  if (!view) return;
+  el.classList.remove('text-text-muted', 'text-status-passed', 'text-status-defect');
+  el.classList.add(view.cls);
+  el.title = view.tip;
+  el.innerHTML = `<span class="material-symbols-outlined text-[16px]">${view.icon}</span><span class="hidden md:inline">${view.text}</span>`;
+}
+
+function setSyncStatus(status) {
+  syncStatus = status;
+  renderSyncStatus();
+}
+
+window.addEventListener('online', renderSyncStatus);
+window.addEventListener('offline', renderSyncStatus);
+
+const DELETED_KIND_LABEL = { requirements: 'Requirement', sprints: 'Sprint', tasks: 'Task', testCases: 'Test case', testRuns: 'Test run', bugs: 'Defect', releases: 'Release' };
+
+// A teammate deleted items in the open project. Say so, so a form that is
+// still open for one of them does not fail without explanation.
+function notifyRemoteDelete(projectId, items) {
+  if (projectId !== store.getActiveProjectId()) return;
+  const shown = items.filter(i => DELETED_KIND_LABEL[i.kind]);
+  if (!shown.length) return;
+  const modal = document.getElementById('modal-container');
+  const modalOpen = modal && !modal.classList.contains('hidden');
+  if (shown.length === 1) {
+    const { kind, title } = shown[0];
+    const name = title ? `${DELETED_KIND_LABEL[kind]} "${title}"` : `A ${DELETED_KIND_LABEL[kind].toLowerCase()}`;
+    showToast(`${name} was deleted by a teammate.${modalOpen ? ' If it is open here, it can no longer be saved.' : ''}`, 'warning');
+  } else {
+    showToast(`${shown.length} items were deleted by a teammate.${modalOpen ? ' Anything of theirs open here can no longer be saved.' : ''}`, 'warning');
+  }
+}
 
 // You and a teammate edited the same item at the same time. Changes to
 // different fields were both kept; say so only when something was overridden.
@@ -574,9 +627,9 @@ export function mountRealtimeListeners(user) {
         store.syncRemoteInvitation(inv);
       });
       refreshInboxBadge();
-      const modal = document.getElementById('app-modal');
+      const modal = document.getElementById('modal-container');
       if (modal && !modal.classList.contains('hidden')) {
-        const modalTitle = modal.querySelector('.modal-title');
+        const modalTitle = modal.querySelector('h2');
         if (modalTitle && modalTitle.textContent.includes('Workspace Invitations Inbox')) {
           openInvitationsInboxModal();
         }
@@ -589,7 +642,7 @@ export function mountRealtimeListeners(user) {
 
   // Mount useRealtimeProjects listener:
   // query on projects so newly joined project appears in dropdown immediately without reload
-  projectSync = startProjectSync(user, { onRemoteChange: refreshAfterRemoteChange, onConflict: notifyEditConflict });
+  projectSync = startProjectSync(user, { onRemoteChange: refreshAfterRemoteChange, onConflict: notifyEditConflict, onRemoteDelete: notifyRemoteDelete, onStatus: setSyncStatus });
   // Presence and team activity across accounts (falls back to this browser only).
   getTeamLiveTransport().then(transport => {
     if (transport && realtimeListenersKey === key) teamCollab.attachRemote(transport);
@@ -621,6 +674,7 @@ export function unmountRealtimeListeners() {
     projectSync.stop();
     projectSync = null;
   }
+  setSyncStatus('idle');
   teamCollab.detachRemote();
   clearTimeout(remoteRefreshTimer);
 }

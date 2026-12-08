@@ -353,7 +353,7 @@ export function useRealtimeProjects(currentUser, onProjectsUpdate, onError) {
  */
 let activeSyncReady = null; // resolves to the running sync engine (or null)
 
-export function startProjectSync(currentUser, { onRemoteChange, onConflict } = {}) {
+export function startProjectSync(currentUser, callbacks = {}) {
   const userId = currentUser?.uid || currentUser?.id;
   let engine = null;
   let pendingRemote = null;
@@ -361,7 +361,7 @@ export function startProjectSync(currentUser, { onRemoteChange, onConflict } = {
 
   const ready = !userId ? Promise.resolve(null) : Promise.all([getBackend(), import('./projectSync.js')]).then(([backend, { createProjectSync }]) => {
     if (cancelled || !backend?.remote || !backend.projectSyncTransport) return null;
-    engine = createProjectSync({ store, transport: backend.projectSyncTransport, userId, onRemoteChange, onConflict });
+    engine = createProjectSync({ store, transport: backend.projectSyncTransport, userId, ...callbacks });
     if (pendingRemote) engine.setRemoteProjects(pendingRemote);
     return engine;
   }).catch(err => { console.warn('[ProjectSync] unavailable:', err); return null; });

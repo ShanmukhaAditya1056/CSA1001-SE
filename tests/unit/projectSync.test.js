@@ -107,11 +107,14 @@ export async function runProjectSyncTests() {
   assert.strictEqual(B.getUserRole(project.id), 'Developer', 'B has the invited role');
   const bChanges = [];
   const bConflicts = [];
-  const syncB = createProjectSync({ store: B, transport: cloud.transportFor('uid-b'), userId: 'uid-b', storage: makeStorage(), debounceMs: 5, onRemoteChange: pid => bChanges.push(pid), onConflict: c => bConflicts.push(c), log: quiet });
+  const bDeletes = [];
+  const bStatuses = [];
+  const syncB = createProjectSync({ store: B, transport: cloud.transportFor('uid-b'), userId: 'uid-b', storage: makeStorage(), debounceMs: 5, onRemoteChange: pid => bChanges.push(pid), onConflict: c => bConflicts.push(c), onRemoteDelete: (pid, items) => bDeletes.push(...items.map(i => ({ pid, ...i }))), onStatus: s => bStatuses.push(s), log: quiet });
   syncB.setRemoteProjects([project.id]);
   await tick();
   assert.strictEqual(B.getTask(taskA.id)?.title, 'Build login', "A's task reaches B");
   assert.ok(bChanges.includes(project.id), 'B is told to refresh');
+  assert.strictEqual(bDeletes.length, 0, 'Catching up on first load reports no deletions');
   console.log("✓ A task created in one account appears in the teammate's account");
 
   // 2. B's edits and new records reach A
@@ -126,7 +129,9 @@ export async function runProjectSyncTests() {
   assert.ok(!A.deleteTask(taskA.id).error);
   await tick();
   assert.strictEqual(B.getTask(taskA.id), undefined, 'Deleted task disappears for B');
-  console.log('✓ Deleting a record removes it for everyone');
+  assert.deepStrictEqual(bDeletes, [{ pid: project.id, kind: 'tasks', id: taskA.id, title: 'Build login' }], 'B is told what a teammate deleted');
+  assert.strictEqual(bStatuses.at(-1), 'synced', 'B reports everything shared');
+  console.log('✓ Deleting a record removes it for everyone, and teammates are told');
 
   // 4. No echo writes once both sides agree
   const before = JSON.stringify([...cloud.records[project.id].values()]);
@@ -269,6 +274,32 @@ export async function runProjectSyncTests() {
   assert.notStrictEqual(hashString('a'), hashString('b'));
   console.log('✓ Oversized screenshots are kept local so other changes still sync');
 
-  syncA3.stop(); syncB.stop(); syncC.stop();
-  console.log('✓ All 16 Shared Project Data tests PASSED!\n');
+  // 10. Sync status: failed uploads report 'error' and recover once uploads work again
+  syncC.stop();
+  const cTransport = cloud.transportFor('uid-c');
+  let offline = true;
+  const flaky = { ...cTransport, async commitRecords(...args) { if (offline) throw new Error('network down'); return cTransport.commitRecords(...args); } };
+  const cStatuses = [];
+  const syncC2 = createProjectSync({ store: C, transport: flaky, userId: 'uid-c', storage: makeStorage(), debounceMs: 5, onStatus: s => cStatuses.push(s), log: quiet });
+  C.createTask(migrated.id, { title: 'Offline task' });
+  await tick(80);
+  assert.strictEqual(cStatuses.at(-1), 'error', 'Failed upload reports error');
+  offline = false;
+  C._save();
+  await tick(80);
+  assert.strictEqual(cStatuses.at(-1), 'synced', 'Status recovers after a successful upload');
+  assert.ok([...cloud.records[migrated.id].values()].some(d => d.data.includes('Offline task')), 'The pending task was uploaded');
+  console.log('✓ Sync status reports failed uploads and recovers');
+
+  const idleStatuses = [];
+  const D = await freshStore('d');
+  D.setFirebaseUser({ uid: 'uid-d', email: 'd@solo.io', displayName: 'Dee' });
+  const syncD = createProjectSync({ store: D, transport: { ...cloud.transportFor('uid-d'), async publishProject() { throw new Error('down'); } }, userId: 'uid-d', storage: makeStorage(), debounceMs: 5, onStatus: s => idleStatuses.push(s), log: quiet });
+  await tick();
+  assert.ok(!idleStatuses.includes('synced'), 'A project that never reached the cloud is not reported as synced');
+  assert.strictEqual(idleStatuses.at(-1), 'error', 'and the failure is shown');
+  console.log('✓ Sync status never claims "synced" for unpublished work');
+
+  syncA3.stop(); syncB.stop(); syncC2.stop(); syncD.stop();
+  console.log('✓ All 18 Shared Project Data tests PASSED!\n');
 }
