@@ -220,17 +220,19 @@ export const firestoreBackend = {
     const nowIso = new Date().toISOString();
 
     // 1. Primary storage: users/{uid} with { merge: true }
+    // Not awaited: when the SDK cannot connect, setDoc never settles, which
+    // used to block step 2 and the inbox listeners that start after syncUser.
     try {
       const userRef = doc(db(), 'users', uid);
-      await setDoc(userRef, {
+      setDoc(userRef, {
         uid: uid,
         email: cleanEmail,
         displayName: user.name || user.displayName || cleanEmail.split('@')[0],
         photoURL: user.photoURL || null,
         updatedAt: serverTimestamp()
-      }, { merge: true });
+      }, { merge: true }).catch(e => console.warn('[firestoreBackend] SDK syncUser failed:', e));
     } catch (e) {
-      console.warn('[firestoreBackend] SDK syncUser failed, trying REST:', e);
+      console.warn('[firestoreBackend] SDK syncUser failed:', e);
     }
 
     // 2. Directory lookup compatibility: userDirectory/{cleanEmail}
@@ -343,23 +345,13 @@ export const firestoreBackend = {
       token: invitation.token || null,
       expiresAt: invitation.expiresAt,
       expiresAtMs: Date.parse(invitation.expiresAt) || (Date.now() + 7 * 86400000),
-      createdAt: serverTimestamp()
+      createdAt: new Date().toISOString()
     };
 
-    // Try SDK setDoc first
-    try {
-      const invRef = doc(db(), 'invitations', invitation.id);
-      await setDoc(invRef, record);
-      return;
-    } catch (e) {
-      console.warn('[firestoreBackend] SDK createInvitation failed, trying REST:', e);
-    }
-
-    // REST fallback
-    const restRecord = { ...record };
-    delete restRecord.createdAt;
-    restRecord.createdAt = new Date().toISOString();
-    await rest().create('invitations', invitation.id, restRecord);
+    // Write over REST: one HTTPS request that either succeeds or fails. The
+    // SDK's setDoc waits for its live connection, and on networks that block
+    // that connection it never settles, so the invite never left the browser.
+    await rest().create('invitations', invitation.id, record);
   },
 
   // Atomic Accept via writeBatch:
